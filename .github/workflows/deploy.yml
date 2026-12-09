@@ -1,0 +1,63 @@
+name: Deploy RecoverGraph
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published image version (without v), for example 0.1.0
+        required: true
+        type: string
+      confirm:
+        description: Confirm backup, TLS reverse proxy, and simulation-only use
+        required: true
+        type: choice
+        options: ["no", "yes"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovergraph-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: inputs.confirm == 'yes'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 25
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+      IMAGE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure pinned SSH identity
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          test -n "$DEPLOY_HOST" && test -n "$DEPLOY_USER" && test -n "$DEPLOY_DIR"
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          echo "SSH_OPTS=-i $RUNNER_TEMP/deploy_key -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
+      - name: Copy Compose and reverse-proxy configuration
+        run: |
+          ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_DIR/deploy'"
+          scp $SSH_OPTS deploy/compose.ghcr.yml "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/deploy/compose.ghcr.yml"
+          scp $SSH_OPTS deploy/nginx.conf "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/deploy/nginx.conf"
+      - name: Authenticate host to GHCR
+        env:
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_READ_TOKEN" | ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker login ghcr.io -u devansh1012007 --password-stdin"
+      - name: Pull and start the selected version
+        run: |
+          ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_DIR' && RECOVERGRAPH_VERSION='$IMAGE_VERSION' docker compose -f deploy/compose.ghcr.yml pull && RECOVERGRAPH_VERSION='$IMAGE_VERSION' docker compose -f deploy/compose.ghcr.yml up -d --remove-orphans && docker compose -f deploy/compose.ghcr.yml ps"
+      - name: Show deployment logs
+        if: always()
+        run: ssh $SSH_OPTS "$DEPLOY_USER@$DEPLOY_HOST" "cd '$DEPLOY_DIR' && docker compose -f deploy/compose.ghcr.yml logs --tail=100"
