@@ -4,7 +4,7 @@
 #
 # The image ships the frozen research core (recovergraph/) + the service
 # layer (engine/). MuJoCo is included so backend="mujoco" jobs are available.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
