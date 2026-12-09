@@ -1,126 +1,108 @@
-# Long_Horizon_robotics — RecoverGraph
+# RecoverGraph — Long-Horizon Robot Recovery
 
-Causal, uncertainty-aware recovery for long-horizon robot manipulation,
-shipped as a **multi-user production web application** on top of a
-pre-registered, formally evaluated research core.
+RecoverGraph is a research system and multi-user simulation console for **detecting, diagnosing, and recovering from failures during long-horizon robot manipulation tasks**.
 
-When a manipulation action diverges from its expected effect, RecoverGraph
-answers the three questions that decide whether a robot recovers or flails:
+When an action produces an unexpected effect, RecoverGraph evaluates whether the observed state diverged from the expected outcome, estimates the likely fault mechanism, and selects a constrained recovery action. The repository contains both the research/evaluation core and the web application used to run and inspect experiments.
 
-1. **Detection** — did the effect diverge? (Mahalanobis divergence with
-   chi-squared thresholds; step-wise Bonferroni; 0.74% false-alarm rate on
-   fault-free steps)
-2. **Diagnosis** — which fault produced it, with calibrated uncertainty?
-   (Bayesian diagnosis over 7 mechanisms; macro-F1 0.89–0.91)
-3. **Recovery** — what is the lowest-cost safe repair? (affordance-filtered
-   cost optimization, task-graph invalidation, loop guard, independent
-   safety supervisor — **zero unsafe executions by construction**)
+## Research question
 
-## Headline results (pre-registered formal test split, both backends pooled)
+Can a robot recover from manipulation failures more reliably by combining uncertainty-aware diagnosis with task-aware, cost-sensitive repair selection—rather than relying on retries or replanning alone?
 
-| system | n | success | Wilson 95% CI |
-|---|---|---|---|
-| **RG (RecoverGraph)** | 2016 | **0.788** | [0.769, 0.805] |
-| B5 — fault pipeline (strongest baseline) | 2016 | 0.615 | [0.593, 0.636] |
-| B4 — verification orchestrator | 2016 | 0.380 | [0.358, 0.401] |
-| B3 — full replan | 2016 | 0.473 | [0.452, 0.495] |
-| B2 — fixed retry | 2016 | 0.374 | [0.354, 0.396] |
-| B1 — no recovery | 2016 | 0.096 | [0.084, 0.109] |
+The pipeline has three stages:
 
-Primary paired comparisons (RG − baseline, McNemar p = 0 for all):
-**+0.69 vs B1 · +0.41 vs B2 · +0.32 vs B3 · +0.41 vs B4 · +0.17 vs B5**
-(all 95% CIs exclude zero). Full tables, ablations (A1–A6), MuJoCo-backend
-results, LADDER-aligned study and the go/no-go verdicts live in
-[`recovergraph/experiments/results/`](recovergraph/experiments/results/)
-with the analysis in [`recovergraph/docs/`](recovergraph/docs/) (spec,
-pre-registration, ADRs, literature audit, paper draft).
+1. **Detect:** compare observed and expected action effects using Mahalanobis-based divergence detection and calibrated thresholds.
+2. **Diagnose:** infer one of seven modeled fault mechanisms with Bayesian diagnosis and calibrated uncertainty.
+3. **Recover:** choose a low-cost repair from affordance-filtered candidates, invalidate affected task-graph state, and enforce loop guards and an independent safety supervisor.
 
-## What is in this repo
+## Evaluation snapshot
 
-```
-├── src/ + prisma/ + package.json   Next.js 16 console (the product):
-│                                   auth, quotas, rate limits, job control,
-│                                   episode browser, leaderboard, ops panel,
-│                                   live socket.io telemetry
-├── engine/                         FastAPI + socket.io engine service:
-│                                   bounded worker pool, persistent job
-│                                   registry, Prometheus /metrics, MuJoCo
-│                                   option, pytest suite, Dockerfile
-├── recovergraph/                   the research program (frozen interfaces):
-│                                   rg_core algorithms, rgsim (kinematic +
-│                                   MuJoCo backends), systems B1–B5/RG/A1–A6,
-│                                   experiments + formal results, 231 tests,
-│                                   ROS 2 Jazzy packages, docs
-├── deploy/                         dashboard Dockerfile + nginx.conf
-├── docker-compose.yml              one-command production stack
-├── scripts/                        smoke.sh (engine e2e), e2e.sh (full-stack e2e)
-└── .github/workflows/ci.yml        pytest + dashboard build on every push
+The README's pre-registered formal test split reports 2,016 simulation episodes per system, pooled across the two evaluated backends.
+
+| System | Episodes | Task success | Wilson 95% CI |
+|---|---:|---:|---:|
+| **RecoverGraph** | 2,016 | **78.8%** | 76.9–80.5% |
+| Strongest listed baseline (B5) | 2,016 | 61.5% | 59.3–63.6% |
+| Full replan (B3) | 2,016 | 47.3% | 45.2–49.5% |
+| Verification orchestrator (B4) | 2,016 | 38.0% | 35.8–40.1% |
+| Fixed retry (B2) | 2,016 | 37.4% | 35.4–39.6% |
+| No recovery (B1) | 2,016 | 9.6% | 8.4–10.9% |
+
+Additional reported simulation metrics include a 0.74% false-alarm rate on fault-free steps and 0.89–0.91 diagnosis macro-F1. Full result tables, ablations, backend comparisons, and analysis are maintained under [`recovergraph/experiments/results/`](recovergraph/experiments/results/) and [`recovergraph/docs/`](recovergraph/docs/).
+
+**Interpretation:** these are results from the repository's formal simulation evaluation. They are not evidence of validation on physical robots, and they do not establish real-world safety or deployment readiness.
+
+## System architecture
+
+```mermaid
+flowchart LR
+    U["Operator / browser"] --> N["Next.js console"]
+    N --> A["FastAPI engine"]
+    A --> Q["Persistent job registry"]
+    A --> W["Bounded worker pool"]
+    W --> R["RecoverGraph core"]
+    R --> S["Simulation backends"]
+    A --> T["Live job and episode telemetry"]
+    T --> N
 ```
 
-```
- browser ──► nginx :80 ──► dashboard (Next.js :3000)
-                │               │  auth · quotas · rate limits · Prisma
-                │               ├─► engine (FastAPI :3031, internal)
-                │               │     worker pool → rg_core/rgsim sims
-                └─ /socket.io ──┘   live job + episode telemetry
-```
+### Repository map
 
-## Quickstart (development)
+| Path | Role |
+|---|---|
+| `src/`, `prisma/` | Next.js operator console, authentication, quotas, job controls, episode browser, and telemetry UI |
+| `engine/` | FastAPI service, job registry, worker pool, metrics endpoint, and engine tests |
+| `recovergraph/` | Detection, diagnosis, recovery, simulation backends, experiment systems, results, research documentation, and ROS 2 packages |
+| `deploy/` | Dashboard container and Nginx configuration |
+| `docker-compose.yml` | Multi-service local stack |
+| `scripts/` | Engine smoke check and full-stack end-to-end workflow |
 
-Prerequisites: Python 3.11+, [Bun](https://bun.sh) (or Node 20+), curl.
+## Run locally
+
+Prerequisites: Python 3.11+, Bun (or Node.js 20+), and curl.
 
 ```bash
-# 1. web deps + database schema
-make install                 # bun install + prisma generate
-make db                      # creates data/dashboard.db (SQLite)
+# Install the web dependencies and generate Prisma artifacts.
+make install
 
-# 2. python deps for the engine + research core (mujoco optional)
+# Initialize the local dashboard database.
+make db
+
+# Install the engine and research-core dependencies.
 pip install -r engine/requirements.txt mujoco
-
-# 2b. test deps (pytest, httpx for FastAPI's TestClient, research core extras)
 pip install -e "recovergraph[dev]" httpx
 
-# 3. run everything
-make dev                     # dashboard :3000, auto-spawns engine sidecar :3031
-#   or run the engine standalone: make engine
+# Start the dashboard and engine.
+make dev
 ```
 
-Open http://localhost:3000, register an operator account, pick systems
-(B1–B5, RG, ablations), a fault condition, episode counts — and watch
-divergence / diagnosis / recovery events stream live while the paired
-statistics (Wilson CI, McNemar, Wilcoxon) fill the leaderboard.
-
-## Quickstart (production)
+Open [http://localhost:3000](http://localhost:3000). For the containerized stack:
 
 ```bash
 docker compose up -d --build
-# open http://localhost/ — nginx fronts dashboard + engine socket.io
 ```
 
-Scale and hardening guidance (engine pooling, sticky sessions, HTTPS,
-Postgres migration path, Prometheus scraping): [docs/PRODUCTION.md](docs/PRODUCTION.md).
-Full API reference: [docs/API.md](docs/API.md).
+See [`docs/PRODUCTION.md`](docs/PRODUCTION.md) for deployment topology, worker sizing, HTTPS, sticky-session considerations, monitoring, and the Postgres migration path. See [`docs/API.md`](docs/API.md) for the API reference.
 
-## Verification (all green at ship time)
+## Reproduce the repository's checks
 
-| check | how | status |
-|---|---|---|
-| research core | `python3 -m pytest recovergraph/tests` | 231 passed |
-| engine service | `python3 -m pytest engine/tests` | 10 passed (incl. real sim job) |
-| dashboard build | `bun run build` (next build, standalone) | compiles, 13 API routes |
-| engine e2e | `make smoke` — boots engine, submits real job, polls to done | PASSED |
-| full-stack e2e | `bash scripts/e2e.sh` — register → 401 guard → job → episode DB write-through | PASSED |
+The project documents the following validation commands:
 
-## Configuration
+```bash
+python3 -m pytest recovergraph/tests
+python3 -m pytest engine/tests
+bun run build
+make smoke
+bash scripts/e2e.sh
+```
 
-Everything is env-driven — see [`.env.example`](.env.example). Highlights:
-`ENGINE_URL` (sidecar vs remote engine), `ENGINE_WORKERS` / `ENGINE_MAX_QUEUE`
-(concurrency), `MAX_ACTIVE_JOBS_PER_USER` (fairness), `COOKIE_SECURE=1`
-(HTTPS deployments), `DATABASE_URL` (SQLite now, Postgres-ready via Prisma).
+The current README verification snapshot records 231 research-core tests, 10 engine tests, a successful dashboard build, an engine smoke run, and a full-stack registration-to-job end-to-end run. Re-run these checks on the current commit before treating that snapshot as release evidence.
 
-## License & scope
+## Safety and research scope
 
-Research code + production console; hardware experiments are explicitly out
-of scope (ADR-006). The novelty claim is a proposed research wedge — see the
-honesty constraints in [`recovergraph/docs/spec.md`](recovergraph/docs/spec.md)
-and the [literature audit](recovergraph/docs/literature_audit.md).
+The safety supervisor constrains actions within the modeled system and simulator. That is an important software control, but it is **not a formal guarantee of physical robot safety**. Hardware experiments are outside the stated scope of this repository. Do not connect this research implementation to physical equipment or operational workflows without an independent safety case, hardware validation, and review.
+
+The research novelty and contribution boundaries are documented in [the specification](recovergraph/docs/spec.md) and [the literature audit](recovergraph/docs/literature_audit.md).
+
+## License
+
+No root-level `LICENSE` file is currently present. Until an explicit license is added, reuse and redistribution permissions should not be assumed.
