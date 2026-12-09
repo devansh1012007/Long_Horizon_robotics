@@ -3,7 +3,7 @@
 fastapi>=0.110
 uvicorn>=0.29
 python-socketio>=5.11
-numpy>=1.26
+numpy>=2.5.5
 scipy>=1.11
 
 # Physics backend (optional, validated by the M2/M3 formal runs):
