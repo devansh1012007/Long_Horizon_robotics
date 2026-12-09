@@ -9,6 +9,12 @@ RecoverGraph is a research system and multi-user simulation console for **detect
 
 When an action produces an unexpected effect, RecoverGraph evaluates whether the observed state diverged from the expected outcome, estimates the likely fault mechanism, and selects a constrained recovery action. The repository contains both the research/evaluation core and the web application used to run and inspect experiments.
 
+## Console preview
+
+This screenshot is captured from the locally running Next.js console. The capture shows the unauthenticated landing view; protected operator workflows require a signed-in account.
+
+![RecoverGraph operator console landing view](docs/screenshots/recovergraph-console.png)
+
 ## Research question
 
 Can a robot recover from manipulation failures more reliably by combining uncertainty-aware diagnosis with task-aware, cost-sensitive repair selection—rather than relying on retries or replanning alone?
