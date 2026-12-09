@@ -36,3 +36,16 @@ jobs:
         run: bunx prisma generate
       - name: Build
         run: bun run build
+  container-build:
+    name: Build engine and dashboard images (no push)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: [python, web]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build engine image
+        run: docker build --pull -f engine/Dockerfile -t recovergraph-engine:ci .
+      - name: Build dashboard image
+        run: docker build --pull -f deploy/Dockerfile.dashboard --build-arg NEXT_PUBLIC_SOCKET_URL=/ --build-arg NEXT_PUBLIC_SOCKET_PATH=/socket.io/ -t recovergraph-dashboard:ci .
+      - name: Validate GHCR Compose deployment configuration
+        run: RECOVERGRAPH_VERSION=ci docker compose -f deploy/compose.ghcr.yml config --quiet
