@@ -72,10 +72,19 @@ rg_core/      pure-Python algorithms: types, task graph, forward models,
               learning (A5 artifact)
 rgsim/        world (kinematic), mujoco_world (physics), backends.py factory,
               skills, noise, 7-fault injector, pipeline
+rg_robot/     robotics platform: adapter contracts + capability manifests,
+              robot profiles, URDF FK/IK, trajectories, ESP32 protocol
+              and simulation adapters (spec ADR-007..010)
+rg_motion/    motion planner, skill library, grasp synthesis, validation
+rg_perception/ camera sources, calibration, detection, tracking, outcome
+              verification (ADR-011)
+rg_runtime/   independent articulated safety supervisor, control leases,
+              execution ledger, safety state machine (ADR-009, 013)
 systems/      B1-B5, RG, ablations A1-A6 (registry)
 experiments/  batch runner, statistics, analysis, plots, results/
-tests/        231 unit/integration tests (divergence + Bayes tests written
-              FIRST, per spec 17.5)
+tests/        346 unit/integration tests (divergence + Bayes tests written
+              FIRST, per spec 17.5; + robotics-platform suites for
+              rg_robot/rg_motion/rg_perception/rg_runtime, spec 17.1)
 ros2_ws/src/  rg_msgs + rg_task + rg_exec + rg_perception + rg_recovery + rg_sim
 scripts/      demo, formal_eval, calibrate, ladder_study, g2_gate, ros_e2e, ...
 docker/       Dockerfile.core, Dockerfile.ros, docker-compose.yml
