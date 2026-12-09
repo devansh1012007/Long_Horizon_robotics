@@ -1,6 +1,7 @@
 # RecoverGraph — Long-Horizon Robot Recovery
 
 [![CI](https://github.com/devansh1012007/Long_Horizon_robotics/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Long_Horizon_robotics/actions/workflows/ci.yml)
+[![Release workflow](https://github.com/devansh1012007/Long_Horizon_robotics/actions/workflows/.github/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Long_Horizon_robotics/actions/workflows/.github/workflows/release.yml)
 
 RecoverGraph is a research system and multi-user simulation console for **detecting, diagnosing, and recovering from failures during long-horizon robot manipulation tasks**.
 
