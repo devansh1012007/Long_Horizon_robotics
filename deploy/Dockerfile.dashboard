@@ -27,7 +27,7 @@ ENV NODE_ENV=production \
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 # Run as non-root; the data volume must be writable by uid 1000.
-RUN useradd -m -u 1000 rguser && mkdir -p /app/data && chown -R rguser /app
-USER rguser
+RUN mkdir -p /app/data && chown -R 1000:1000 /app
+USER 1000:1000
 EXPOSE 3000
 CMD ["node", "server.js"]
