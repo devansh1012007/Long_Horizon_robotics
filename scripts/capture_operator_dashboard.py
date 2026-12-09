@@ -105,7 +105,7 @@ def main() -> None:
             state="visible", timeout=90_000
         )
 
-        page.get_by_role("button", name="Sign in", exact=True).click()
+        page.get_by_role("button", name="Sign in / Register", exact=True).click()
         page.get_by_role("button", name="Need an account? Register").click()
         page.locator("#auth-name").fill("Alex Morgan")
         page.locator("#auth-email").fill(email)
