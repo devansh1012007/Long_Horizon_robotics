@@ -1,0 +1,43 @@
+services:
+  engine:
+    image: ghcr.io/devansh1012007/recovergraph-engine:${RECOVERGRAPH_VERSION:?Set RECOVERGRAPH_VERSION}
+    restart: unless-stopped
+    environment:
+      ENGINE_HOST: 0.0.0.0
+      ENGINE_PORT: "3031"
+      ENGINE_WORKERS: ${ENGINE_WORKERS:-3}
+      ENGINE_MAX_QUEUE: ${ENGINE_MAX_QUEUE:-48}
+    volumes:
+      - rg-data:/app/data
+    networks: [internal]
+
+  dashboard:
+    image: ghcr.io/devansh1012007/recovergraph-dashboard:${RECOVERGRAPH_VERSION:?Set RECOVERGRAPH_VERSION}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: file:/app/data/dashboard.db
+      ENGINE_URL: http://engine:3031
+      COOKIE_SECURE: "1"
+      MAX_ACTIVE_JOBS_PER_USER: ${MAX_ACTIVE_JOBS_PER_USER:-2}
+    volumes:
+      - rg-data:/app/data
+    depends_on: [engine]
+    networks: [internal]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      # Bind locally; terminate public TLS at the host reverse proxy.
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [dashboard, engine]
+    networks: [internal]
+
+volumes:
+  rg-data:
+
+networks:
+  internal:
