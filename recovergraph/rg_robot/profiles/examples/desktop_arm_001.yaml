@@ -1,0 +1,86 @@
+# Example robot profile (platform spec §4.3).
+#
+# Values are ILLUSTRATIVE. Commissioning must derive or validate the real
+# numbers for the physical arm: joint limits, velocity limits, workspace
+# boundaries and the camera-to-robot transform (§5.3). The calibration
+# workflow bumps `calibration_version` and existing trajectories must not
+# silently continue to use an older version.
+robot:
+  id: desktop-arm-001
+  name: Desktop Servo Arm
+  manufacturer: custom
+  model: six_axis_servo_arm
+  adapter: esp32_servo
+
+version: 1
+calibration_version: 0
+
+kinematics:
+  model_type: urdf
+  model_path: models/desktop_arm.urdf
+  base_frame: base_link
+  tool_frame: tool0
+  joint_order:
+    - base_joint
+    - shoulder_joint
+    - elbow_joint
+    - wrist_joint_1
+    - wrist_joint_2
+    - wrist_joint_3
+
+actuators:
+  - joint: base_joint
+    type: servo_pwm
+    channel: 0
+    min_position: -1.2
+    max_position: 1.2
+    max_velocity: 0.4
+  - joint: shoulder_joint
+    type: servo_pwm
+    channel: 1
+    min_position: -1.0
+    max_position: 1.0
+    max_velocity: 0.4
+  - joint: elbow_joint
+    type: servo_pwm
+    channel: 2
+    min_position: -1.5
+    max_position: 1.5
+    max_velocity: 0.4
+  - joint: wrist_joint_1
+    type: servo_pwm
+    channel: 3
+    min_position: -1.0
+    max_position: 1.0
+    max_velocity: 0.6
+  - joint: wrist_joint_2
+    type: servo_pwm
+    channel: 4
+    min_position: -1.0
+    max_position: 1.0
+    max_velocity: 0.6
+  - joint: wrist_joint_3
+    type: servo_pwm
+    channel: 5
+    min_position: -1.5
+    max_position: 1.5
+    max_velocity: 0.8
+
+gripper:
+  type: parallel_jaw
+  max_width: 0.08
+
+workspace:
+  min: [-0.20, -0.20, 0.02]
+  max: [0.20, 0.20, 0.35]
+
+safety:
+  require_calibration: true
+  require_camera: true
+  maximum_command_age_ms: 500
+
+communication:
+  transport: serial
+  port: /dev/ttyUSB0
+  baud_rate: 115200
+  heartbeat_ms: 250
