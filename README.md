@@ -9,11 +9,26 @@ RecoverGraph is a research system and multi-user simulation console for **detect
 
 When an action produces an unexpected effect, RecoverGraph evaluates whether the observed state diverged from the expected outcome, estimates the likely fault mechanism, and selects a constrained recovery action. The repository contains both the research/evaluation core and the web application used to run and inspect experiments.
 
-## Console preview
+## Operator console preview
 
-This screenshot is captured from the locally running Next.js console. The capture shows the unauthenticated landing view; protected operator workflows require a signed-in account.
+Captured from the locally running RecoverGraph app after registering a disposable synthetic operator and running the built-in **96-episode kinematic demo comparison** through the Python engine. **All operator details and simulator episodes are generated for this CI screenshot only.** They are not real users, physical-robot trials, or hardware-validation results.
 
-![RecoverGraph operator console landing view](docs/screenshots/recovergraph-console.png)
+### Control Room — completed evaluation batch
+
+![RecoverGraph Control Room with a completed synthetic evaluation batch](docs/screenshots/recovergraph-control-room.png)
+
+### Leaderboard — system comparison
+
+![RecoverGraph synthetic simulation leaderboard and system scoreboard](docs/screenshots/recovergraph-leaderboard.png)
+
+### Episodes — persisted episode database
+
+![RecoverGraph episode explorer populated by the synthetic evaluation](docs/screenshots/recovergraph-episodes.png)
+
+### Operations — engine and gateway status
+
+![RecoverGraph operations view showing the local engine and gateway](docs/screenshots/recovergraph-ops.png)
+
 
 ## Research question
 
