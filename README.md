@@ -105,6 +105,11 @@ The safety supervisor constrains actions within the modeled system and simulator
 
 The research novelty and contribution boundaries are documented in [the specification](recovergraph/docs/spec.md) and [the literature audit](recovergraph/docs/literature_audit.md).
 
+## Project governance
+
+- [Contributing guidelines](CONTRIBUTING.md)
+- [Security policy and private vulnerability reporting](SECURITY.md)
+
 ## License
 
 No root-level `LICENSE` file is currently present. Until an explicit license is added, reuse and redistribution permissions should not be assumed.
