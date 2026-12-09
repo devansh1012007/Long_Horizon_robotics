@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: tuesday }
+    groups:
+      frontend-dependencies:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /engine
+    schedule: { interval: weekly, day: tuesday }
+  - package-ecosystem: pip
+    directory: /recovergraph
+    schedule: { interval: weekly, day: tuesday }
+  - package-ecosystem: docker
+    directory: /engine
+    schedule: { interval: weekly, day: tuesday }
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule: { interval: weekly, day: tuesday }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: tuesday }
