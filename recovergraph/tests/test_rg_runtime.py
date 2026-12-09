@@ -1,0 +1,312 @@
+"""Unit tests for rg_runtime and the extended belief state (platform spec
+§8, §9.1-9.2, §11.2, §17.1: workspace/joint-limit/velocity violations,
+stale scene, invalid calibration, lease lifecycle, ledger persistence)."""
+import numpy as np
+import pytest
+from rg_core import BeliefState, GripperState, RobotTelemetry
+from rg_motion.planner import MotionPlanner
+from rg_robot.interfaces.robot_adapter import RobotState, TelemetrySample
+from rg_robot.kinematics.kinematics import Kinematics
+from rg_robot.kinematics.urdf import build_chain, parse_urdf
+from rg_robot.profiles.robot_profile import RobotProfile
+from rg_runtime import (
+    ArticulatedSafetySupervisor,
+    ExecutionLedger,
+    ExecutionState,
+    HardwareLedgerEntry,
+    InvalidTransition,
+    LeaseError,
+    LeaseManager,
+    LedgerStage,
+    RobotExecutionStateMachine,
+    SceneSnapshot,
+)
+from rg_runtime.telemetry import TelemetryBuffer
+
+THREE_LINK_URDF = """
+<robot name="arm3">
+  <link name="base"/><link name="a"/><link name="b"/><link name="c"/>
+  <link name="tool"/>
+  <joint name="base_joint" type="revolute">
+    <parent link="base"/><child link="a"/><origin xyz="0 0 0.05"/>
+    <axis xyz="0 0 1"/><limit lower="-1.2" upper="1.2" effort="1"
+                           velocity="0.4"/>
+  </joint>
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="a"/><child link="b"/><origin xyz="0 0.14 0"/>
+    <axis xyz="0 1 0"/><limit lower="-1.0" upper="1.0" effort="1"
+                               velocity="0.4"/>
+  </joint>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="b"/><child link="c"/><origin xyz="0.16 0 0"/>
+    <axis xyz="0 1 0"/><limit lower="-1.5" upper="1.5" effort="1"
+                               velocity="0.4"/>
+  </joint>
+  <joint name="tool_fixed" type="fixed">
+    <parent link="c"/><child link="tool"/><origin xyz="0.14 0 0"/>
+  </joint>
+</robot>
+"""
+
+
+def arm_profile() -> RobotProfile:
+    return RobotProfile.from_dict({
+        "robot": {"id": "arm-001", "name": "Test Arm", "model": "3r",
+                  "adapter": "kinematic_sim"},
+        "version": 2,
+        "calibration_version": 5,
+        "kinematics": {"model_type": "none",
+                       "joint_order": ["base_joint", "shoulder_joint",
+                                       "elbow_joint"]},
+        "actuators": [
+            {"joint": "base_joint", "min_position": -1.2,
+             "max_position": 1.2, "max_velocity": 0.4},
+            {"joint": "shoulder_joint", "min_position": -1.0,
+             "max_position": 1.0, "max_velocity": 0.4},
+            {"joint": "elbow_joint", "min_position": -1.5,
+             "max_position": 1.5, "max_velocity": 0.4}],
+        "workspace": {"min": [-0.45, -0.45, -0.05],
+                      "max": [0.45, 0.45, 0.45]},
+        "safety": {"require_calibration": True, "require_camera": False,
+                   "maximum_command_age_ms": 500},
+    })
+
+
+def arm_kinematics() -> Kinematics:
+    return Kinematics(build_chain(parse_urdf(THREE_LINK_URDF),
+                                  "base", "tool"))
+
+
+def make_supervisor() -> ArticulatedSafetySupervisor:
+    return ArticulatedSafetySupervisor(arm_profile(),
+                                       kinematics=arm_kinematics())
+
+
+def plan_move(q0, q1):
+    planner = MotionPlanner(arm_profile(), kinematics=arm_kinematics())
+    return planner.plan_joint_move(q0, q1)
+
+
+ZERO = {"base_joint": 0.0, "shoulder_joint": 0.0, "elbow_joint": 0.0}
+
+
+# --------------------------------------------------------------------------- #
+# Independent safety supervisor (§8.2-8.3, §17.1)
+# --------------------------------------------------------------------------- #
+class TestArticulatedSafetySupervisor:
+    def test_clean_trajectory_accepted(self):
+        traj = plan_move(ZERO, {"base_joint": 0.4, "shoulder_joint": -0.2,
+                                "elbow_joint": -0.1})
+        verdict = make_supervisor().review_trajectory(traj, now=10.0)
+        assert verdict.accepted, verdict.violations
+        assert verdict.checked_profile_version == 2
+        assert verdict.checked_calibration_version == 5
+
+    def test_joint_limit_violation_rejected(self):
+        # Build a trajectory by hand that escapes the profile limits
+        # (the planner refuses, so the supervisor is the second gate).
+        from rg_robot.trajectory import JointLimits, plan_joint_trajectory
+        limits = JointLimits.from_lists([-3, -3, -3], [3, 3, 3],
+                                        [0.4] * 3, [2.0] * 3)
+        traj = plan_joint_trajectory([0, 0, 0], [2.1, 0, 0], limits,
+                                     ["base_joint", "shoulder_joint",
+                                      "elbow_joint"])
+        verdict = make_supervisor().review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "joint_limit_violation"
+        violation = verdict.violations[0]
+        assert violation["joint"] == "base_joint"
+
+    def test_stale_scene_rejected(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        scene = SceneSnapshot(objects=[], last_observation=9.0,
+                              calibration_version=5)
+        verdict = make_supervisor().review_trajectory(
+            traj, scene=scene, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "stale_perception"
+
+    def test_calibration_version_mismatch_rejected(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        scene = SceneSnapshot(objects=[], last_observation=9.9,
+                              calibration_version=4)   # profile says 5
+        verdict = make_supervisor().review_trajectory(
+            traj, scene=scene, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "calibration_version_mismatch"
+
+    def test_hardware_fault_rejected(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        verdict = make_supervisor().review_trajectory(
+            traj, now=10.0, hardware_fault=True)
+        assert not verdict.accepted
+        assert verdict.reason == "hardware_fault_state"
+
+    def test_missing_model_fails_closed(self):
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(), kinematics=None)
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted            # workspace unverifiable
+
+    def test_verdict_wire_shape(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        verdict = make_supervisor().review_trajectory(traj, now=10.0)
+        d = verdict.to_dict()
+        for key in ("accepted", "reason", "violations",
+                    "checked_profile_version", "checked_calibration_version"):
+            assert key in d
+
+
+# --------------------------------------------------------------------------- #
+# Execution ledger (§9.2)
+# --------------------------------------------------------------------------- #
+class TestExecutionLedger:
+    def test_stages_are_distinct_events(self):
+        ledger = ExecutionLedger()
+        execution = ledger.new_execution_id()
+        for stage in (LedgerStage.PLANNED, LedgerStage.ACCEPTED,
+                      LedgerStage.COMMAND_SENT, LedgerStage.DRIVER_ACKED,
+                      LedgerStage.MEASURED, LedgerStage.EFFECT_VERIFIED):
+            ledger.record(HardwareLedgerEntry(
+                execution_id=execution, step_id="step-004",
+                robot_id="arm-001", skill="pick_object",
+                environment="hardware", stage=stage))
+        assert len(ledger.query(execution_id=execution)) == 6
+
+    def test_jsonl_round_trip(self, tmp_path):
+        ledger = ExecutionLedger()
+        execution = ledger.new_execution_id()
+        ledger.record(HardwareLedgerEntry(
+            execution_id=execution, step_id="s1", robot_id="arm-001",
+            skill="pick_object", environment="hardware",
+            stage=LedgerStage.PLANNED, trajectory_id="traj-009",
+            safety_verdict={"accepted": True},
+            failure_reason=None, effect_verified=False))
+        path = tmp_path / "ledger.jsonl"
+        ledger.persist_jsonl(path)
+        loaded = ExecutionLedger.load_jsonl(path)
+        entry = loaded.query(execution_id=execution)[0]
+        assert entry.stage is LedgerStage.PLANNED
+        assert entry.safety_verdict == {"accepted": True}
+        assert entry.trajectory_id == "traj-009"
+
+
+# --------------------------------------------------------------------------- #
+# Safety state machine (§8.4)
+# --------------------------------------------------------------------------- #
+class TestStateMachine:
+    def test_happy_path(self):
+        sm = RobotExecutionStateMachine()
+        for target in (ExecutionState.CONNECTED,
+                       ExecutionState.CALIBRATION_REQUIRED,
+                       ExecutionState.IDLE, ExecutionState.ARMED,
+                       ExecutionState.EXECUTING, ExecutionState.IDLE):
+            sm.transition(target)
+        assert sm.history
+
+    def test_emergency_stop_never_auto_resumes(self):
+        sm = RobotExecutionStateMachine()
+        sm.transition(ExecutionState.CONNECTED)
+        sm.transition(ExecutionState.CALIBRATION_REQUIRED)
+        sm.transition(ExecutionState.IDLE)
+        sm.transition(ExecutionState.ARMED)
+        sm.transition(ExecutionState.EMERGENCY_STOPPED)
+        for illegal in (ExecutionState.IDLE, ExecutionState.EXECUTING,
+                        ExecutionState.ARMED):
+            with pytest.raises(InvalidTransition):
+                sm.transition(illegal)
+        # only explicit disconnect after an e-stop (§8.4 reset path)
+        sm.transition(ExecutionState.DISCONNECTED)
+
+    def test_motion_requires_armed(self):
+        sm = RobotExecutionStateMachine()
+        with pytest.raises(InvalidTransition):
+            sm.assert_may_start_motion()
+
+
+# --------------------------------------------------------------------------- #
+# Control lease (§11.2)
+# --------------------------------------------------------------------------- #
+class TestControlLease:
+    def test_single_operator_per_robot(self):
+        manager = LeaseManager()
+        manager.acquire("arm-001", "alice")
+        with pytest.raises(LeaseError):
+            manager.acquire("arm-001", "bob")
+        assert manager.active("arm-001").user_id == "alice"
+
+    def test_release_then_acquire(self):
+        manager = LeaseManager()
+        lease = manager.acquire("arm-001", "alice")
+        manager.release(lease)
+        assert manager.active("arm-001") is None
+        manager.acquire("arm-001", "bob")
+
+    def test_renew_extends_expiry(self):
+        manager = LeaseManager(default_ttl_s=0.05)
+        lease = manager.acquire("arm-001", "alice")
+        manager.renew(lease, ttl_s=10.0)
+        assert manager.active("arm-001") is lease
+
+    def test_expired_lease_not_active(self):
+        manager = LeaseManager(default_ttl_s=-0.1)     # already expired
+        lease = manager.acquire("arm-001", "alice")
+        assert manager.active("arm-001") is None
+        with pytest.raises(LeaseError):
+            manager.renew(lease)
+
+
+# --------------------------------------------------------------------------- #
+# Telemetry freshness (§15.2, §17.4)
+# --------------------------------------------------------------------------- #
+class TestTelemetryBuffer:
+    def test_staleness_detected(self):
+        buffer = TelemetryBuffer(stale_after_s=0.5)
+        assert buffer.is_stale(now=0.0)                # empty buffer is stale
+        sample = TelemetrySample(state=RobotState(timestamp=10.0))
+        buffer.push(sample)
+        assert not buffer.is_stale(now=10.2)
+        assert buffer.is_stale(now=11.0)
+
+
+# --------------------------------------------------------------------------- #
+# Extended belief state (§9.1) — backwards compatibility
+# --------------------------------------------------------------------------- #
+class TestExtendedBeliefState:
+    def _belief(self, robot=None):
+        return BeliefState(t=1.0, ee_pose=np.zeros(4),
+                           ee_cov_diag=np.ones(4),
+                           gripper=GripperState(), robot=robot)
+
+    def test_legacy_payload_round_trips_without_robot(self):
+        d = self._belief().to_dict()
+        assert "robot" not in d
+        again = BeliefState.from_dict(d)
+        assert again.robot is None
+
+    def test_extended_payload_round_trips(self):
+        belief = self._belief(robot=RobotTelemetry(
+            joint_names=["j1", "j2"], joint_positions=[0.1, -0.2],
+            environment="hardware", measured=False,
+            calibration_version=5, observation_age_s=0.1))
+        d = belief.to_dict()
+        assert d["robot"]["joint_names"] == ["j1", "j2"]
+        again = BeliefState.from_dict(d)
+        assert again.robot.environment == "hardware"
+        assert again.robot.measured is False
+
+    def test_legacy_dict_with_extra_robot_key_is_tolerant(self):
+        # Old readers ignore the new key; new readers need it — both hold.
+        d = self._belief(robot=RobotTelemetry(
+            joint_names=["j1"], joint_positions=[0.5])).to_dict()
+        assert BeliefState.from_dict(d).robot.joint_positions == [0.5]
+
+    def test_copy_preserves_robot(self):
+        belief = self._belief(robot=RobotTelemetry(
+            joint_names=["j1"], joint_positions=[0.5]))
+        copy = belief.copy()
+        assert copy.robot is not None
+        assert copy.robot.joint_positions == [0.5]
+        copy.robot.joint_positions[0] = 9.9
+        assert belief.robot.joint_positions == [0.5]   # deep copy

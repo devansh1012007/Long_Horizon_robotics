@@ -75,3 +75,226 @@ model EpisodeRow {
   @@index([jobId])
   @@index([system, fault])
 }
+
+// ---------------------------------------------------------------------------
+// Robotics platform (robotics platform spec §13, ADR-015).
+//
+// Deliberately additive and standalone: no relations to the research
+// models above, so existing migrations and queries stay untouched. Each
+// record is owner-scoped via userId (§13 scoping rule). Wired relations
+// and the first migration are follow-up work with the dashboard team;
+// the runtime's JSONL ledger remains the source of truth meanwhile.
+// ---------------------------------------------------------------------------
+
+model Robot {
+  id            String   @id @default(cuid())
+  userId        String
+  robotId       String
+  name          String
+  manufacturer  String
+  model         String
+  adapter       String
+  connectionState String @default("registered") // registered|connected|faulted (§10.4)
+  profileVersion Int    @default(1)
+  calibrationVersion Int @default(0)
+  lastConnectedAt DateTime?
+  lastFault     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([userId, robotId])
+  @@index([userId])
+}
+
+model RobotProfile {
+  id           String   @id @default(cuid())
+  userId       String
+  robotId      String
+  version      Int
+  yaml         String   // full profile document (§4.3)
+  createdAt    DateTime @default(now())
+
+  @@unique([robotId, version])
+  @@index([userId])
+}
+
+model RobotCalibration {
+  id                String   @id @default(cuid())
+  userId            String
+  robotId           String
+  cameraId          String
+  version           Int
+  transform         String   // JSON: homography / R,t + plane metadata
+  rmsMm             Float
+  approvedBy        String?  // §5.3 explicit operator approval
+  createdAt         DateTime @default(now())
+
+  @@unique([robotId, version])
+  @@index([userId])
+}
+
+model Camera {
+  id               String   @id @default(cuid())
+  userId           String
+  name             String
+  sourceType       String   // usb|esp32_cam|rtsp|ros2 (§5.1)
+  configuration    String   // JSON
+  connectionState  String   @default("disconnected")
+  lastFrameAt      DateTime?
+  createdAt        DateTime @default(now())
+
+  @@index([userId])
+}
+
+model DeviceSession {
+  id            String    @id @default(cuid())
+  userId        String
+  robotId       String
+  runtimeId     String
+  sessionState  String    @default("pending") // pending|online|expired|closed
+  lastHeartbeat DateTime
+  createdAt     DateTime  @default(now())
+
+  @@index([userId, robotId])
+}
+
+model ControlLease {
+  id             String   @id @default(cuid())
+  userId         String
+  robotId        String
+  leaseUserId    String
+  sessionId      String
+  mode           String   @default("manual")  // manual|autonomous (§11.2)
+  grantedAt      DateTime @default(now())
+  expiresAt      DateTime
+  lastHeartbeat  DateTime
+
+  @@index([userId, robotId])
+}
+
+model RobotExecution {
+  id           String    @id @default(cuid())
+  userId       String
+  robotId      String
+  taskGraph    String    // task definition (JSON)
+  environment  String    // kinematic_simulation|mujoco_simulation|hardware (§3.1)
+  profileVersion Int
+  calibrationVersion Int
+  cameraId      String?
+  status        String    @default("queued")
+  startedAt     DateTime?
+  finishedAt    DateTime?
+  outcome       String?
+  createdAt     DateTime  @default(now())
+
+  @@index([userId, robotId, createdAt])
+  @@index([environment])
+}
+
+model TaskDefinition {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  version   Int
+  graph     String   // node/edge JSON (§10.7)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, name, version])
+}
+
+model MotionCommand {
+  id            String   @id @default(cuid())
+  userId        String
+  executionId  String
+  commandId     String
+  trajectoryId  String?
+  status        String   @default("planned") // planned|accepted|sent|acked|measured|verified (§9.2)
+  profileVersion Int
+  createdAt     DateTime @default(now())
+
+  @@unique([executionId, commandId])
+  @@index([userId, executionId])
+}
+
+model Trajectory {
+  id           String   @id @default(cuid())
+  userId       String
+  executionId  String
+  jointNames   String   // JSON array (§4.3 joint order)
+  waypoints    String   // JSON [[t, q...], ...]
+  validation   String?  // supervisor verdict JSON (§8.3)
+  createdAt    DateTime @default(now())
+
+  @@index([userId, executionId])
+}
+
+model SafetyVerdict {
+  id                     String   @id @default(cuid())
+  userId                 String
+  executionId            String
+  commandId               String
+  accepted               Boolean
+  reason                 String?
+  violations             String   // JSON list (§8.2)
+  checkedProfileVersion  Int
+  checkedCalibrationVersion Int
+  createdAt              DateTime @default(now())
+
+  @@index([userId, executionId])
+}
+
+model PerceptionFrame {
+  id                 String   @id @default(cuid())
+  userId             String
+  cameraId           String
+  executionId        String?
+  frameId            Int
+  calibrationVersion Int
+  capturedAt         DateTime
+  health             String   @default("ok")   // ok|stale|degraded|invalid (§5.2)
+  quality            Float    @default(1)
+  createdAt          DateTime @default(now())
+
+  @@index([userId, cameraId, capturedAt])
+}
+
+model ObjectObservation {
+  id          String   @id @default(cuid())
+  userId      String
+  frameId     String
+  trackId     String
+  objectClass String
+  pose        String   // JSON [x, y, z, yaw]
+  dimensions  String   // JSON [dx, dy, dz]
+  confidence  Float
+  visible     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@index([userId, trackId])
+}
+
+model RobotEvent {
+  id          String   @id @default(cuid())
+  userId      String
+  robotId     String
+  executionId String?
+  eventType   String   // §12.3 event names
+  payload     String   // JSON
+  createdAt   DateTime @default(now())
+
+  @@index([userId, robotId, createdAt])
+  @@index([userId, executionId])
+}
+
+model RecoveryEvent {
+  id          String   @id @default(cuid())
+  userId      String
+  executionId String
+  diagnosis   String?  // posterior JSON
+  candidates  String?  // JSON list with costs (§9.4)
+  selected    String?
+  result      String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId, executionId])
+}

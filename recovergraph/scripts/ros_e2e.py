@@ -53,6 +53,16 @@ for _pkg in ("rg_sim", "rg_task", "rg_perception", "rg_recovery", "rg_exec"):
 import rclpy  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 
+# The robotics platform ships a second, pure-Python ``rg_perception`` core
+# package under ``recovergraph/`` (platform spec §18). When this harness
+# is imported inside the research pytest session that package may already
+# be cached in sys.modules; drop it so the ROS node package on ROS_SRC —
+# the one carrying scene_observer_node / state_estimator_node — resolves
+# here.
+for _m in [m for m in list(sys.modules) if m == "rg_perception"
+           or m.startswith("rg_perception.")]:
+    del sys.modules[_m]
+
 from rg_msgs.msg import (BeliefState as BeliefMsg, FaultPosterior,  # noqa: E402
                          LedgerEntry as LedgerMsg, ObjectEstimateArray,
                          RecoveryDecisionMsg, TaskGraphMsg)
