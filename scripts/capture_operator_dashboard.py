@@ -142,10 +142,10 @@ def main() -> None:
         save(page, output_dir / "recovergraph-episodes.png")
 
         navigate(page, "Ops")
-        page.get_by_text("Engine service", exact=True).wait_for(
+        page.get_by_text("Engine service", exact=False).first.wait_for(
             state="visible", timeout=30_000
         )
-        page.get_by_text("Gateway platform", exact=True).wait_for(
+        page.get_by_text("Gateway platform", exact=False).first.wait_for(
             state="visible", timeout=30_000
         )
         page.get_by_text("ok", exact=True).wait_for(state="visible", timeout=30_000)
