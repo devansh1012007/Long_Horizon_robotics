@@ -53,7 +53,7 @@ class ObjectEst:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "ObjectEst":
+    def from_dict(d: dict) -> ObjectEst:
         return ObjectEst(
             name=d["name"],
             pose=np.array(d["pose"], float),
@@ -77,14 +77,79 @@ class GripperState:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "GripperState":
+    def from_dict(d: dict) -> GripperState:
         return GripperState(**d)
+
+
+@dataclass
+class RobotTelemetry:
+    """Articulated-robot component of the belief state (robotics platform
+    spec §9.1). Optional and additive: research episodes that predate the
+    robotics platform serialize beliefs without this field and must keep
+    loading unchanged.
+
+    Fields follow §9.1: joint positions/velocities/uncertainty where
+    measurable, end-effector pose, robot and camera health, calibration
+    version, observation age and the execution environment label (§3.1).
+    ``measured`` distinguishes measured joint positions from commanded
+    ones — open-loop arms must not masquerade as measured (§4.1).
+    """
+
+    joint_names: list = field(default_factory=list)
+    joint_positions: list = field(default_factory=list)
+    joint_velocities: list = field(default_factory=list)
+    joint_cov_diag: list = field(default_factory=list)
+    ee_pose: list = field(default_factory=list)
+    environment: str = "hardware"
+    measured: bool = False
+    robot_health: str = "ok"
+    camera_health: str = "ok"
+    calibration_version: int = 0
+    observation_age_s: float | None = None
+
+    def to_dict(self) -> dict:
+        d = {
+            "joint_names": list(self.joint_names),
+            "joint_positions": [float(x) for x in self.joint_positions],
+            "environment": self.environment,
+            "measured": self.measured,
+            "robot_health": self.robot_health,
+            "camera_health": self.camera_health,
+            "calibration_version": self.calibration_version,
+        }
+        if self.joint_velocities:
+            d["joint_velocities"] = [float(x) for x in self.joint_velocities]
+        if self.joint_cov_diag:
+            d["joint_cov_diag"] = [float(x) for x in self.joint_cov_diag]
+        if self.ee_pose:
+            d["ee_pose"] = [float(x) for x in self.ee_pose]
+        if self.observation_age_s is not None:
+            d["observation_age_s"] = self.observation_age_s
+        return d
+
+    @staticmethod
+    def from_dict(d: dict) -> RobotTelemetry:
+        return RobotTelemetry(
+            joint_names=list(d.get("joint_names", [])),
+            joint_positions=list(d.get("joint_positions", [])),
+            joint_velocities=list(d.get("joint_velocities", [])),
+            joint_cov_diag=list(d.get("joint_cov_diag", [])),
+            ee_pose=list(d.get("ee_pose", [])),
+            environment=d.get("environment", "hardware"),
+            measured=bool(d.get("measured", False)),
+            robot_health=d.get("robot_health", "ok"),
+            camera_health=d.get("camera_health", "ok"),
+            calibration_version=int(d.get("calibration_version", 0)),
+            observation_age_s=d.get("observation_age_s"))
 
 
 @dataclass
 class BeliefState:
     """Belief s_t = (q_t, o_t, g_t, h_t, c_t); h_t (ledger history) is held by
-    the caller/DB, not duplicated here."""
+    the caller/DB, not duplicated here. ``robot`` optionally carries the
+    articulated-robot telemetry extension (platform spec §9.1); it is
+    omitted from serialization when unset so pre-robotics payloads
+    round-trip unchanged."""
 
     t: float
     ee_pose: np.ndarray          # (4,) end-effector pose estimate
@@ -92,8 +157,9 @@ class BeliefState:
     gripper: GripperState
     objects: dict = field(default_factory=dict)   # name -> ObjectEst
     confidence: dict = field(default_factory=dict)  # var -> conf in [0, 1]
+    robot: RobotTelemetry | None = None
 
-    def copy(self) -> "BeliefState":
+    def copy(self) -> BeliefState:
         return BeliefState(
             t=self.t,
             ee_pose=self.ee_pose.copy(),
@@ -101,10 +167,12 @@ class BeliefState:
             gripper=GripperState(**self.gripper.to_dict()),
             objects={k: ObjectEst.from_dict(v.to_dict()) for k, v in self.objects.items()},
             confidence=dict(self.confidence),
+            robot=(RobotTelemetry.from_dict(self.robot.to_dict())
+                   if self.robot is not None else None),
         )
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "t": self.t,
             "ee_pose": [float(x) for x in self.ee_pose],
             "ee_cov_diag": [float(x) for x in self.ee_cov_diag],
@@ -112,9 +180,12 @@ class BeliefState:
             "objects": {k: v.to_dict() for k, v in self.objects.items()},
             "confidence": dict(self.confidence),
         }
+        if self.robot is not None:
+            d["robot"] = self.robot.to_dict()
+        return d
 
     @staticmethod
-    def from_dict(d: dict) -> "BeliefState":
+    def from_dict(d: dict) -> BeliefState:
         return BeliefState(
             t=d["t"],
             ee_pose=np.array(d["ee_pose"], float),
@@ -122,13 +193,15 @@ class BeliefState:
             gripper=GripperState.from_dict(d["gripper"]),
             objects={k: ObjectEst.from_dict(v) for k, v in d["objects"].items()},
             confidence=dict(d.get("confidence", {})),
+            robot=(RobotTelemetry.from_dict(d["robot"])
+                   if "robot" in d else None),
         )
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @staticmethod
-    def from_json(s: str) -> "BeliefState":
+    def from_json(s: str) -> BeliefState:
         return BeliefState.from_dict(json.loads(s))
 
 
@@ -197,7 +270,7 @@ class Diagnosis:
 
     @staticmethod
     def from_posterior(posterior: dict, evidence: dict | None = None,
-                       probes: list | None = None) -> "Diagnosis":
+                       probes: list | None = None) -> Diagnosis:
         s = summarize_posterior(posterior)
         return Diagnosis(
             posterior=dict(posterior), evidence=dict(evidence or {}),
@@ -212,7 +285,7 @@ class Diagnosis:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "Diagnosis":
+    def from_dict(d: dict) -> Diagnosis:
         return Diagnosis(
             posterior=d["posterior"], argmax=d["argmax"], entropy=d["entropy"],
             top2_gap=d["top2_gap"], evidence=d.get("evidence", {}),
@@ -261,14 +334,14 @@ class LedgerEntry:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "LedgerEntry":
+    def from_dict(d: dict) -> LedgerEntry:
         return LedgerEntry(**d)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @staticmethod
-    def from_json(s: str) -> "LedgerEntry":
+    def from_json(s: str) -> LedgerEntry:
         return LedgerEntry.from_dict(json.loads(s))
 
 
@@ -306,7 +379,7 @@ class RecoveryDecision:
         }
 
     @staticmethod
-    def from_dict(d: dict) -> "RecoveryDecision":
+    def from_dict(d: dict) -> RecoveryDecision:
         return RecoveryDecision(**d)
 
 
