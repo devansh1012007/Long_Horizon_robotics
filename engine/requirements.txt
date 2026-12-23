@@ -1,6 +1,6 @@
 # RecoverGraph engine service — production dependencies
 # Install: pip install -r requirements.txt
-fastapi>=0.110
+fastapi>=0.165.2
 uvicorn>=0.29
 python-socketio>=5.11
 numpy>=1.26
