@@ -8,6 +8,7 @@ is fresh, complete and associated with the current calibration version.
 from __future__ import annotations
 
 import itertools
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
@@ -36,17 +37,32 @@ class CameraFrame:
     health: FrameHealth = FrameHealth.OK
     quality: float = 1.0                  # 0..1 indicator (§5.2)
     image: np.ndarray | None = None        # RGB (H, W, 3) or None
+    depth_m: np.ndarray | None = None       # optional aligned depth map, metres
 
     @staticmethod
     def capture(camera_id: str, image: np.ndarray | None, timestamp: float,
                 calibration_version: int = 0,
-                quality: float = 1.0) -> CameraFrame:
+                quality: float = 1.0,
+                depth_m: np.ndarray | None = None) -> CameraFrame:
+        if not isinstance(camera_id, str) or not camera_id.strip():
+            raise ValueError("camera_id must be a non-empty string")
+        if not math.isfinite(float(timestamp)):
+            raise ValueError("frame timestamp must be finite")
+        if not math.isfinite(float(quality)) or not 0.0 <= quality <= 1.0:
+            raise ValueError("frame quality must be finite and in [0, 1]")
         h, w = (image.shape[:2] if image is not None else (0, 0))
+        if depth_m is not None:
+            depth_m = np.asarray(depth_m, dtype=np.float32)
+            if depth_m.ndim != 2:
+                raise ValueError("depth_m must be a two-dimensional aligned map")
+            if image is None or depth_m.shape != (h, w):
+                raise ValueError("depth map dimensions must match the RGB frame")
         return CameraFrame(
             camera_id=camera_id, frame_id=next(_FRAME_IDS),
             timestamp=float(timestamp), width=int(w), height=int(h),
             calibration_version=int(calibration_version),
-            health=FrameHealth.OK, quality=float(quality), image=image)
+            health=FrameHealth.OK, quality=float(quality), image=image,
+            depth_m=depth_m)
 
     def age(self, now: float) -> float:
         return max(0.0, now - self.timestamp)
@@ -58,14 +74,30 @@ class CameraFrame:
         low-quality frames must not update the belief state."""
         if self.health is not FrameHealth.OK:
             return False
+        if (not math.isfinite(float(now))
+                or not math.isfinite(float(self.timestamp))
+                or self.timestamp > now + 0.25):
+            return False
+        if not math.isfinite(float(max_age_s)) or max_age_s < 0:
+            return False
         if self.age(now) > max_age_s:
             return False
-        if self.quality < min_quality:
+        if (not math.isfinite(float(self.quality))
+                or not min_quality <= self.quality <= 1.0):
             return False
         if required_calibration_version is not None and \
                 self.calibration_version != required_calibration_version:
             return False
-        return self.image is not None and self.width > 0
+        if self.image is None or self.width <= 0 or self.height <= 0:
+            return False
+        if (getattr(self.image, "ndim", 0) != 3
+                or self.image.shape[:2] != (self.height, self.width)
+                or self.image.shape[2] != 3):
+            return False
+        if self.depth_m is not None and \
+                np.asarray(self.depth_m).shape != (self.height, self.width):
+            return False
+        return True
 
     def to_dict(self) -> dict:
         return {
@@ -74,6 +106,7 @@ class CameraFrame:
             "height": self.height,
             "calibration_version": self.calibration_version,
             "health": self.health.value, "quality": self.quality,
+            "depth_available": self.depth_m is not None,
         }
 
 
