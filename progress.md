@@ -73,3 +73,10 @@ Implemented on the prerequisite branch:
 2. Milestone 4 — dedicated Robot Studio frontend, 3D viewer, lease-gated manual controls and hold-to-run jog.
 3. Milestone 5 — end-to-end manipulation with camera verification and RecoverGraph diagnosis/recovery.
 4. Milestone 6 — second-arm/vendor adapter conformance and compatibility report.
+
+
+## M2 validation note (2026-12-25)
+
+- The first CI run reported protocol envelope and adapter environment mismatches.
+- Patched required boot IDs/finite timestamps/command IDs, explicit protocol-simulation labeling, and removed the duplicate boot_id from the simulator HELLO payload.
+- Latest CI result is pending; no test result is marked green without an observed completed Actions check.
