@@ -171,7 +171,12 @@ class DepthPoseEstimator:
                 or frame.height != self.intrinsics.height
                 or np.asarray(depth).shape != (frame.height, frame.width)):
             raise ValueError("depth frame resolution does not match camera intrinsics")
-        if isinstance(neighbourhood_radius, bool) or neighbourhood_radius < 0:
+        if (isinstance(u, bool) or not isinstance(u, (int, np.integer))
+                or isinstance(v, bool) or not isinstance(v, (int, np.integer))):
+            raise ValueError("pixel coordinates must be integers")
+        if (isinstance(neighbourhood_radius, bool)
+                or not isinstance(neighbourhood_radius, (int, np.integer))
+                or neighbourhood_radius < 0):
             raise ValueError("neighbourhood_radius must be a non-negative integer")
         if not (0 <= u < frame.width and 0 <= v < frame.height):
             raise ValueError("pixel lies outside the depth frame")
