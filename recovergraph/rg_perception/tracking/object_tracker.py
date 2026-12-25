@@ -35,6 +35,8 @@ class Track:
     position: np.ndarray = field(default_factory=lambda: np.zeros(3))
     orientation: np.ndarray = field(default_factory=lambda: np.zeros(3))
     dimensions: tuple = (0.0, 0.0, 0.0)
+    covariance: np.ndarray = field(
+        default_factory=lambda: np.array([1e-4, 1e-4, 2e-4, 1e-2]))
     velocity: np.ndarray = field(default_factory=lambda: np.zeros(3))
     confidence: float = 1.0
     hits: int = 0
@@ -49,6 +51,7 @@ class Track:
             "position": [float(x) for x in self.position],
             "orientation": [float(x) for x in self.orientation],
             "dimensions": list(self.dimensions),
+            "covariance": [float(x) for x in self.covariance],
             "velocity": [float(x) for x in self.velocity],
             "confidence": self.confidence, "hits": self.hits,
             "misses": self.misses, "last_seen": self.last_seen,
@@ -149,6 +152,7 @@ class ObjectTracker:
         track.position = pos
         track.orientation = np.asarray(det.orientation, float)
         track.dimensions = tuple(det.dimensions)
+        track.covariance = np.asarray(det.covariance, float).copy()
         track.confidence = float(det.confidence)
         track.hits += 1
         track.misses = 0

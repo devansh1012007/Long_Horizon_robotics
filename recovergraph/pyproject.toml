@@ -21,6 +21,7 @@ dependencies = [
 dev = ["pytest>=8", "ruff"]
 simulation = ["mujoco>=3.1"]
 hardware = ["pyserial>=3.5"]
+camera = ["opencv-contrib-python-headless>=4.8"]
 
 [project.scripts]
 recovergraph-runtime = "rg_runtime.local.cli:main"
