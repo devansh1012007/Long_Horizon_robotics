@@ -285,7 +285,9 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
                 or artifact.extrinsics_rms_m < 0
                 or artifact.extrinsics_rms_m > artifact.max_extrinsics_rms_m):
             raise CalibrationError("camera-to-robot transform exceeds its RMS gate")
-        if artifact.extrinsics_calibration_version not in (0, artifact.version):
+        if (isinstance(artifact.extrinsics_calibration_version, bool)
+                or not isinstance(artifact.extrinsics_calibration_version, int)
+                or artifact.extrinsics_calibration_version not in (0, artifact.version)):
             raise CalibrationError("3D extrinsics version does not match its artifact")
         if (not isinstance(artifact.camera_frame, str) or not artifact.camera_frame.strip()
                 or not isinstance(artifact.robot_base_frame, str)
