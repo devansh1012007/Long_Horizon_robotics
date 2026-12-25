@@ -22,6 +22,7 @@ from rg_perception.cameras.camera_source import (
 )
 from rg_perception.cameras.rtsp_camera import RtspCameraSource
 from rg_perception.detection.detector import Detection, Detector
+from rg_perception.detection.geometric_detector import GeometricDetector
 from rg_perception.estimation import DepthPoseEstimator, PoseEstimator
 from rg_perception.observations import (
     CameraObservationStore,
@@ -346,6 +347,18 @@ class TestPerceptionService:
         result = service.observe(now=100.1)
         assert result.reason == "camera_calibration_required"
         assert detector.calls == 0
+        service.stop()
+
+    def test_detector_extrinsics_version_must_match_active_calibration(self):
+        frame = make_frame()
+        camera = QueueCamera([frame])
+        detector = GeometricDetector(
+            make_calibration(version=4).planar_extrinsics())
+        service = PerceptionService(
+            camera, detector, calibration=make_calibration(version=5))
+        service.start()
+        result = service.observe(now=100.1)
+        assert result.reason == "detector_calibration_version_mismatch"
         service.stop()
 
     def test_camera_resolution_mismatch_blocks_detector(self):
