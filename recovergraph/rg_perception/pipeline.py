@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -215,28 +216,36 @@ class PerceptionService:
             detections = list(detections)
             for detection in detections:
                 _validate_detection(detection)
-            tracks = self.tracker.update(detections, frame.timestamp)
-            estimates = self.pose_estimator.estimate_all(tracks, now=instant)
-        except Exception as exc:
-            self._last_error = f"perception_pipeline_failed:{type(exc).__name__}"
-            return self._rejected(
-                True, "perception_pipeline_failed", frame=frame.to_dict(),
-                camera_health=self.camera.health())
 
-        record: ObservationRecord | None = None
-        persistence_error = None
-        if self.observation_store is not None:
-            try:
+            # Stage updates against a private tracker snapshot. A detector,
+            # estimator or persistence failure must not partially mutate the
+            # live belief state.
+            staged_tracker = deepcopy(self.tracker)
+            tracks = staged_tracker.update(detections, frame.timestamp)
+            estimates = self.pose_estimator.estimate_all(tracks, now=instant)
+            record: ObservationRecord | None = None
+            if self.observation_store is not None:
                 record = self.observation_store.save(
                     frame,
                     detections=detections,
                     tracks=tracks,
                     estimates=estimates,
                 )
-            except Exception as exc:
-                persistence_error = type(exc).__name__
+        except Exception as exc:
+            self._last_error = f"perception_pipeline_failed:{type(exc).__name__}"
+            reason = ("observation_persistence_failed"
+                      if self.observation_store is not None and
+                      "record" in locals() and record is None and
+                      "tracks" in locals() else "perception_pipeline_failed")
+            return self._rejected(
+                True, reason, frame=frame.to_dict(),
+                persistence_error=type(exc).__name__
+                if reason == "observation_persistence_failed" else None,
+                camera_health=self.camera.health())
 
-        self._last_error = persistence_error
+        self.tracker.__dict__.clear()
+        self.tracker.__dict__.update(staged_tracker.__dict__)
+        self._last_error = None
         return PerceptionResult(
             camera_available=True,
             accepted_frame=True,
@@ -245,7 +254,6 @@ class PerceptionService:
             tracks=tracks,
             estimates=estimates,
             observation_record_id=record.record_id if record else None,
-            persistence_error=persistence_error,
             camera_health=self.camera.health(),
         )
 
@@ -256,12 +264,14 @@ class PerceptionService:
         *,
         frame: dict | None = None,
         camera_health: dict | None = None,
+        persistence_error: str | None = None,
     ) -> PerceptionResult:
         return PerceptionResult(
             camera_available=camera_available,
             accepted_frame=False,
             reason=reason,
             frame=frame,
+            persistence_error=persistence_error,
             camera_health=camera_health or {},
         )
 
