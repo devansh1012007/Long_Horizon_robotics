@@ -63,12 +63,14 @@ Implemented on `phase/m3-camera-perception`; CI validation and PR review are pen
 - [x] Rejected stale, future-dated, degraded, low-quality, wrong-camera, wrong-resolution and wrong-calibration-version frames before detector/tracker updates.
 - [x] Added RGB-D pixel back-projection using calibrated intrinsics and an explicit rigid camera-to-robot transform, with covariance propagation. No depth or 3D transform is fabricated.
 - [x] Carried detection covariance into tracks and inflated pose uncertainty with observation age; missed tracks are not marked visible.
-- [x] Added expiring safety-scene export; stale or non-persisted observations are not motion-review usable.
+- [x] Bound detector extrinsics to the active calibration version; an older detector calibration is rejected before detection.
+- [x] Staged tracker changes transactionally; failed detection, estimation or observation persistence cannot partially update the live tracker.
+- [x] Added expiring safety-scene export; only persisted observations within the freshness window are motion-review usable.
 - [x] Added M3 tests for RTSP, calibration approval/gates, resolution mismatch, persistence integrity, freshness gates, depth projection and visibility/uncertainty.
 - [x] Added camera/perception setup guide: `recovergraph/docs/robotics/camera-perception.md`.
-- [ ] Full CI on the M3 branch — pending.
+- [ ] Full CI on the latest M3 branch head — pending. An earlier M3 CI snapshot passed engine tests, the complete RecoverGraph Python suite and dashboard build; firmware/container checks and subsequent hardening commits are being revalidated.
 - [ ] Physical camera calibration and robot-mounted camera validation — not performed.
-- [ ] M3 PR — pending.
+- [x] Opened stacked M3 PR #14 against M2 PR #13.
 
 ### M3 hardware boundary
 
