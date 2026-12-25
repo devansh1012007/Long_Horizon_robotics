@@ -22,9 +22,11 @@ dev = ["pytest>=8", "ruff"]
 simulation = ["mujoco>=3.1"]
 hardware = ["pyserial>=3.5"]
 camera = ["opencv-contrib-python-headless>=4.8"]
+studio = ["fastapi>=0.100", "uvicorn[standard]>=0.23"]
 
 [project.scripts]
 recovergraph-runtime = "rg_runtime.local.cli:main"
+recovergraph-robot-studio = "rg_runtime.studio_api.__main__:main"
 
 [tool.setuptools]
 packages = [
@@ -63,6 +65,7 @@ packages = [
   "rg_runtime.telemetry",
   "rg_runtime.gateway",
   "rg_runtime.local",
+  "rg_runtime.studio_api",
 ]
 
 [tool.pytest.ini_options]
