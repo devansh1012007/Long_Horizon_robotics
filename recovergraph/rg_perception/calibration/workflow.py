@@ -48,9 +48,14 @@ class CalibrationArtifact:
 
     @property
     def usable_for_planar_perception(self) -> bool:
-        return bool(self.approved and self.homography is not None
-                    and self.homography.approved
-                    and self.homography.rms_m <= self.max_reprojection_rms_m)
+        return bool(
+            self.approved
+            and self.homography is not None
+            and self.homography.approved
+            and self.homography.calibration_version == self.version
+            and self.homography.rms_m <= self.max_reprojection_rms_m
+            and self.homography.max_rms_m <= self.max_reprojection_rms_m
+        )
 
     def planar_extrinsics(self, *, require_approved: bool = True) -> PlanarExtrinsics:
         if self.homography is None:
@@ -84,6 +89,21 @@ class CalibrationArtifact:
     def from_dict(data: dict) -> "CalibrationArtifact":
         if not isinstance(data, dict) or data.get("schema_version") != 1:
             raise CalibrationError("unsupported calibration artifact schema")
+        if not isinstance(data.get("approved"), bool):
+            raise CalibrationError("calibration approval flag must be boolean")
+        if not isinstance(data.get("camera_id"), str):
+            raise CalibrationError("camera_id must be a string")
+        if (isinstance(data.get("version"), bool)
+                or not isinstance(data.get("version"), int)):
+            raise CalibrationError("calibration version must be an integer")
+        if (not isinstance(data.get("image_width"), int)
+                or isinstance(data.get("image_width"), bool)
+                or not isinstance(data.get("image_height"), int)
+                or isinstance(data.get("image_height"), bool)):
+            raise CalibrationError("image dimensions must be integers")
+        if data.get("approved_by") is not None and not isinstance(
+                data.get("approved_by"), str):
+            raise CalibrationError("approved_by must be a string or null")
         intrinsics_data = data.get("intrinsics")
         homography_data = data.get("homography")
         artifact = CalibrationArtifact(
@@ -107,8 +127,17 @@ class CalibrationArtifact:
 
 
 def _validate_artifact(artifact: CalibrationArtifact) -> None:
-    if not artifact.camera_id or artifact.version <= 0:
+    if (not isinstance(artifact.camera_id, str) or not artifact.camera_id
+            or isinstance(artifact.version, bool)
+            or not isinstance(artifact.version, int) or artifact.version <= 0):
         raise CalibrationError("calibration camera_id and positive version are required")
+    if not isinstance(artifact.approved, bool):
+        raise CalibrationError("calibration approval flag must be boolean")
+    if (isinstance(artifact.image_width, bool)
+            or not isinstance(artifact.image_width, int)
+            or isinstance(artifact.image_height, bool)
+            or not isinstance(artifact.image_height, int)):
+        raise CalibrationError("calibration image dimensions must be integers")
     numeric = (artifact.created_at, artifact.table_z,
                artifact.max_reprojection_rms_m)
     if not all(math.isfinite(float(value)) for value in numeric):
@@ -124,12 +153,37 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
         h = artifact.homography
         if h.H.shape != (3, 3) or not np.all(np.isfinite(h.H)):
             raise CalibrationError("homography must be a finite 3x3 matrix")
-        if not math.isfinite(h.rms_m) or h.rms_m < 0:
-            raise CalibrationError("homography RMS must be finite and non-negative")
+        if (isinstance(h.n_points, bool) or not isinstance(h.n_points, int)
+                or h.n_points < 4):
+            raise CalibrationError("homography requires at least four correspondences")
+        if (not math.isfinite(h.rms_m) or h.rms_m < 0
+                or not math.isfinite(h.max_rms_m) or h.max_rms_m <= 0):
+            raise CalibrationError("homography RMS gates must be finite and positive")
         if h.rms_m > artifact.max_reprojection_rms_m:
             raise CalibrationError("homography exceeds the artifact RMS gate")
-        if artifact.approved and not h.approved:
-            raise CalibrationError("approved artifact requires approved homography")
+        if h.calibration_version not in (0, artifact.version):
+            raise CalibrationError("homography version does not match its artifact")
+        if h.approved != artifact.approved:
+            raise CalibrationError("homography approval must match the artifact")
+    if artifact.intrinsics is not None:
+        intrinsics = artifact.intrinsics
+        if (intrinsics.width != artifact.image_width
+                or intrinsics.height != artifact.image_height
+                or intrinsics.width <= 0 or intrinsics.height <= 0):
+            raise CalibrationError("intrinsics resolution does not match the artifact")
+        if not all(math.isfinite(float(value)) for value in (
+                intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)):
+            raise CalibrationError("camera intrinsics must be finite")
+        if intrinsics.fx <= 0 or intrinsics.fy <= 0:
+            raise CalibrationError("camera focal lengths must be positive")
+        if not all(math.isfinite(float(value)) for value in intrinsics.dist):
+            raise CalibrationError("distortion coefficients must be finite")
+        if (intrinsics.rms is not None
+                and (not math.isfinite(float(intrinsics.rms))
+                     or intrinsics.rms < 0)):
+            raise CalibrationError("intrinsics RMS must be finite and non-negative")
+        if intrinsics.calibration_version not in (0, artifact.version):
+            raise CalibrationError("intrinsics version does not match its artifact")
 
 
 class CalibrationStore:
@@ -273,6 +327,22 @@ class CalibrationWizard:
             self._intrinsics = existing.intrinsics
             self._homography = existing.homography
             self._table_z = existing.table_z
+
+    def reset_capture_state(self) -> None:
+        """Start collecting for a new image resolution without deleting history.
+
+        Existing approved artifacts remain available in CalibrationStore;
+        this wizard session discards only in-memory corner observations and
+        fit results.
+        """
+        self._image_size = None
+        self._intrinsics = None
+        self._homography = None
+        self._table_z = 0.0
+        self._image_points.clear()
+        self._world_points.clear()
+        self._intrinsics_image_points.clear()
+        self._intrinsics_world_points.clear()
 
     def _check_frame(self, frame: CameraFrame, now: float) -> None:
         if frame.camera_id != self.camera_id:
