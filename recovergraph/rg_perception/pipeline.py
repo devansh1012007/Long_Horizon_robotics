@@ -142,6 +142,8 @@ class PerceptionService:
                 "approved": self.calibration.approved,
                 "usable_for_planar_perception":
                     self.calibration.usable_for_planar_perception,
+                "usable_for_3d_perception":
+                    self.calibration.usable_for_3d_perception,
                 "homography_rms_m": (
                     self.calibration.homography.rms_m
                     if self.calibration.homography is not None else None),
@@ -169,7 +171,8 @@ class PerceptionService:
                 return self._rejected(
                     True, "camera_calibration_required",
                     camera_health=camera_health)
-            if not self.calibration.usable_for_planar_perception:
+            if not (self.calibration.usable_for_planar_perception
+                    or self.calibration.usable_for_3d_perception):
                 return self._rejected(
                     True, "camera_calibration_not_approved",
                     camera_health=camera_health)
