@@ -380,7 +380,9 @@ class TestDepthPoseEstimator:
             width=640, height=480, fx=1000.0, fy=1000.0,
             cx=320.0, cy=240.0)
         estimator = DepthPoseEstimator(
-            intrinsics, translation_camera_to_robot=(0.5, 0.0, 0.2))
+            intrinsics,
+            rotation_camera_to_robot=np.eye(3),
+            translation_camera_to_robot=(0.5, 0.0, 0.2))
         estimate = estimator.project_pixel(420, 340, 1.0)
         assert estimate.position == pytest.approx((0.6, 0.1, 1.2))
         assert all(value > 0 for value in estimate.cov_diag)
@@ -388,22 +390,57 @@ class TestDepthPoseEstimator:
     def test_uses_aligned_depth_map_and_rejects_missing_depth(self):
         intrinsics = CameraIntrinsics(
             width=4, height=4, fx=100.0, fy=100.0, cx=2.0, cy=2.0)
-        estimator = DepthPoseEstimator(intrinsics)
+        estimator = DepthPoseEstimator(
+            intrinsics,
+            rotation_camera_to_robot=np.eye(3),
+            translation_camera_to_robot=(0.0, 0.0, 0.0))
         frame = make_frame(depth=np.full((4, 4), 1.25, dtype=np.float32))
         estimate = estimator.project_frame_pixel(frame, 2, 2)
         assert estimate.position == pytest.approx((0.0, 0.0, 1.25))
         with pytest.raises(ValueError, match="does not contain an aligned depth map"):
             estimator.project_frame_pixel(make_frame(), 1, 1)
 
+    def test_requires_explicit_camera_to_robot_extrinsics(self):
+        intrinsics = CameraIntrinsics(
+            width=20, height=20, fx=100.0, fy=100.0, cx=10.0, cy=10.0)
+        with pytest.raises(TypeError, match="rotation_camera_to_robot"):
+            DepthPoseEstimator(intrinsics)
+
+    def test_distortion_is_applied_to_pixel_ray(self, monkeypatch):
+        intrinsics = CameraIntrinsics(
+            width=20, height=20, fx=100.0, fy=100.0,
+            cx=10.0, cy=10.0, dist=(0.1, 0.0, 0.0, 0.0, 0.0))
+        calls = []
+
+        def undistort(points, _matrix, _dist):
+            calls.append(points.copy())
+            return np.asarray([[[0.02, -0.01]]], dtype=np.float64)
+
+        monkeypatch.setitem(
+            sys.modules, "cv2",
+            SimpleNamespace(undistortPoints=undistort))
+        estimator = DepthPoseEstimator(
+            intrinsics,
+            rotation_camera_to_robot=np.eye(3),
+            translation_camera_to_robot=(0.0, 0.0, 0.0))
+        estimate = estimator.project_pixel(10, 10, 2.0)
+        assert estimate.position == pytest.approx((0.04, -0.02, 2.0))
+        assert len(calls) == 3
+
     def test_rejects_invalid_depth_and_non_rigid_transform(self):
         intrinsics = CameraIntrinsics(
             width=20, height=20, fx=100.0, fy=100.0, cx=10.0, cy=10.0)
-        estimator = DepthPoseEstimator(intrinsics)
+        estimator = DepthPoseEstimator(
+            intrinsics,
+            rotation_camera_to_robot=np.eye(3),
+            translation_camera_to_robot=(0.0, 0.0, 0.0))
         with pytest.raises(ValueError, match="positive"):
             estimator.project_pixel(10, 10, 0.0)
         with pytest.raises(ValueError, match="orthonormal"):
             DepthPoseEstimator(
-                intrinsics, rotation_camera_to_robot=np.diag([2.0, 1.0, 1.0]))
+                intrinsics,
+                rotation_camera_to_robot=np.diag([2.0, 1.0, 1.0]),
+                translation_camera_to_robot=(0.0, 0.0, 0.0))
 
 
 class TestPoseVisibility:
