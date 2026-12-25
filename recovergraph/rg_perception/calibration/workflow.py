@@ -156,6 +156,15 @@ class CalibrationArtifact:
         if data.get("approved_by") is not None and not isinstance(
                 data.get("approved_by"), str):
             raise CalibrationError("approved_by must be a string or null")
+        extrinsics_version = data.get("extrinsics_calibration_version", 0)
+        if (isinstance(extrinsics_version, bool)
+                or not isinstance(extrinsics_version, int)):
+            raise CalibrationError("extrinsics_calibration_version must be an integer")
+        for frame_name in (
+                "camera_frame", "robot_base_frame", "tool_frame", "workspace_frame"):
+            value = data.get(frame_name)
+            if value is not None and not isinstance(value, str):
+                raise CalibrationError(f"{frame_name} must be a string or null")
         intrinsics_data = data.get("intrinsics")
         homography_data = data.get("homography")
         artifact = CalibrationArtifact(
@@ -183,8 +192,7 @@ class CalibrationArtifact:
                 float(data["extrinsics_rms_m"])
                 if data.get("extrinsics_rms_m") is not None else None),
             max_extrinsics_rms_m=float(data.get("max_extrinsics_rms_m", 0.005)),
-            extrinsics_calibration_version=int(
-                data.get("extrinsics_calibration_version", 0)),
+            extrinsics_calibration_version=extrinsics_version,
             camera_frame=data.get("camera_frame"),
             robot_base_frame=data.get("robot_base_frame"),
             tool_frame=data.get("tool_frame"),
@@ -290,6 +298,9 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
         if artifact.approved and artifact.intrinsics is None:
             raise CalibrationError(
                 "approved 3D camera-to-robot extrinsics require camera intrinsics")
+    if artifact.approved and artifact.homography is None and not artifact.has_3d_extrinsics:
+        raise CalibrationError(
+            "approved calibration requires a workspace homography or 3D extrinsics")
 
 
 class CalibrationStore:
@@ -446,6 +457,8 @@ class CalibrationWizard:
         except CalibrationError:
             existing = None
         if existing is not None:
+            self.max_reprojection_rms_m = existing.max_reprojection_rms_m
+            self.max_extrinsics_rms_m = existing.max_extrinsics_rms_m
             self._image_size = (existing.image_width, existing.image_height)
             self._intrinsics = existing.intrinsics
             self._homography = existing.homography
@@ -740,6 +753,8 @@ class CalibrationWizard:
         if not isinstance(operator_id, str) or not operator_id.strip():
             raise CalibrationError("operator_id is required for approval")
         current = self.store.load_current(self.camera_id)
+        self.max_reprojection_rms_m = current.max_reprojection_rms_m
+        self.max_extrinsics_rms_m = current.max_extrinsics_rms_m
         self._image_size = (current.image_width, current.image_height)
         self._intrinsics = current.intrinsics
         self._homography = current.homography
