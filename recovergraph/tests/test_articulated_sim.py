@@ -130,7 +130,7 @@ def test_generator_rejects_zero_axis(model_files):
 def test_articulated_world_matches_urdf_fk_and_emits_animation_frame(model_files):
     pytest.importorskip("mujoco")
     p = profile()
-    world = ArticulatedRobotWorld(p, model_files)
+    world = ArticulatedRobotWorld(p, model_files, base_position=(0.0, 0.0, 0.0))
     q = {"j1": 0.3, "j2": 0.2}
     world.set_joint_positions(q)
 

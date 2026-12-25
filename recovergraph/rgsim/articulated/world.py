@@ -124,7 +124,9 @@ class ArticulatedRobotWorld:
             name: min(max(0.0, low), high)
             for name, (low, high) in self._limits.items()
         }
-        self.set_joint_positions(initial_positions or defaults)
+        self.set_joint_positions(
+            defaults if initial_positions is None else initial_positions
+        )
 
     @classmethod
     def from_profile_file(
