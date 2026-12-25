@@ -61,12 +61,14 @@ Implemented on `phase/m3-camera-perception`; CI validation and PR review are pen
 - [x] Added an observation archive for RGB/depth frames, frame metadata, detections, tracks and estimates with atomic publication and SHA-256 integrity checks.
 - [x] Added a capture→gate→detect→track→estimate→persist perception service.
 - [x] Rejected stale, future-dated, degraded, low-quality, wrong-camera, wrong-resolution and wrong-calibration-version frames before detector/tracker updates.
-- [x] Added RGB-D pixel back-projection using calibrated intrinsics and an explicit rigid camera-to-robot transform, with covariance propagation. No depth or 3D transform is fabricated.
+- [x] Added measured 3D camera-to-robot extrinsics fitting via Kabsch, with non-collinear correspondence validation and RMS gate.
+- [x] Persisted versioned 3D rotation/translation, RMS, coordinate-frame labels and approval in calibration artifacts; RGB-D projector construction now requires an approved matching calibration. No depth or transform is fabricated.
+- [x] Added RGB-D pixel back-projection using calibrated intrinsics and explicit rigid camera-to-robot extrinsics, with lens-distortion correction and covariance propagation.
 - [x] Carried detection covariance into tracks and inflated pose uncertainty with observation age; missed tracks are not marked visible.
 - [x] Bound detector extrinsics to the active calibration version; an older detector calibration is rejected before detection.
 - [x] Staged tracker changes transactionally; failed detection, estimation or observation persistence cannot partially update the live tracker.
 - [x] Added expiring safety-scene export; only persisted observations within the freshness window are motion-review usable.
-- [x] Added M3 tests for RTSP, calibration approval/gates, resolution mismatch, persistence integrity, freshness gates, depth projection and visibility/uncertainty.
+- [x] Added M3 tests for RTSP, calibration approval/gates, planar and 3D extrinsics, RGB-D pipeline use, resolution mismatch, persistence integrity, freshness gates, depth projection and visibility/uncertainty.
 - [x] Added camera/perception setup guide: `recovergraph/docs/robotics/camera-perception.md`.
 - [ ] Full CI on the latest M3 branch head — pending. An earlier M3 CI snapshot passed engine tests, the complete RecoverGraph Python suite and dashboard build; firmware/container checks and subsequent hardening commits are being revalidated.
 - [ ] Physical camera calibration and robot-mounted camera validation — not performed.
