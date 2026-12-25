@@ -36,7 +36,8 @@ class PerceptionResult:
 
     @property
     def usable_for_motion_review(self) -> bool:
-        return self.camera_available and self.accepted_frame and self.reason is None
+        return (self.camera_available and self.accepted_frame
+                and self.reason is None and self.persistence_error is None)
 
     def to_dict(self) -> dict:
         return {
@@ -56,11 +57,20 @@ class PerceptionResult:
             "camera_health": self.camera_health,
         }
 
-    def to_safety_scene(self) -> dict:
-        """Return only visible estimates from this accepted observation."""
+    def to_safety_scene(
+        self, *, now: float | None = None, max_scene_age_s: float = 0.5
+    ) -> dict:
+        """Return only visible estimates while this observation is still fresh."""
         if not self.usable_for_motion_review or self.frame is None:
             raise RuntimeError(
-                "no accepted current frame is available for safety review")
+                "no accepted, persisted current frame is available for safety review")
+        instant = time.time() if now is None else float(now)
+        if (not math.isfinite(instant) or not math.isfinite(max_scene_age_s)
+                or max_scene_age_s <= 0):
+            raise ValueError("scene clock and maximum age must be finite and positive")
+        frame_time = float(self.frame["timestamp"])
+        if frame_time > instant + 0.25 or instant - frame_time > max_scene_age_s:
+            raise RuntimeError("perception scene is stale and cannot authorize motion")
         objects = {
             name: estimate.to_dict()
             for name, estimate in self.estimates.items()
