@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from rg_robot.kinematics.kinematics import Kinematics
-from rg_robot.kinematics.urdf import build_chain, parse_urdf
+from rg_robot.kinematics.urdf import build_chain, load_chain, parse_urdf
 from rg_robot.profiles.robot_profile import RobotProfile
 from rgsim.articulated import (
     ArticulatedModelError,
@@ -81,10 +81,21 @@ def model_files(tmp_path):
     return urdf
 
 
+def test_urdf_loader_accepts_path_objects_and_path_strings(model_files):
+    from_path = load_chain(model_files, "base", "tool")
+    from_string_path = load_chain(str(model_files), "base", "tool")
+    assert from_path.joint_names == ["j1", "j2"]
+    assert from_string_path.joint_names == ["j1", "j2"]
+
+
 def test_generator_builds_articulated_joint_tree_and_profile_actuators(model_files):
     xml = generate_articulated_mjcf(profile(), model_files)
     root = ET.fromstring(xml)
-    joints = {el.attrib["name"]: el.attrib for el in root.findall(".//joint")}
+    worldbody = root.find("worldbody")
+    assert worldbody is not None
+    joints = {
+        el.attrib["name"]: el.attrib for el in worldbody.findall(".//joint")
+    }
     actuators = {
         el.attrib["name"]: el.attrib for el in root.findall(".//position")
     }

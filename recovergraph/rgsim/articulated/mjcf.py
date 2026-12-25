@@ -184,6 +184,9 @@ def generate_articulated_mjcf(
     except (UrdfError, OSError) as exc:
         raise ArticulatedModelError(f"cannot load URDF chain: {exc}") from exc
 
+    if not chain.joint_names:
+        raise ArticulatedModelError("URDF chain has no movable joints")
+
     if chain.joint_names != profile.joint_order:
         raise ArticulatedModelError(
             "profile joint_order must exactly match the URDF base-to-tool "
@@ -240,6 +243,14 @@ def generate_articulated_mjcf(
             if (joint.lower is None) != (joint.upper is None):
                 raise ArticulatedModelError(
                     f"URDF joint {joint.name!r} has incomplete position limits"
+                )
+            if joint.lower is not None and (
+                not math.isfinite(float(joint.lower))
+                or not math.isfinite(float(joint.upper))
+                or float(joint.upper) <= float(joint.lower)
+            ):
+                raise ArticulatedModelError(
+                    f"URDF joint {joint.name!r} has invalid position limits"
                 )
             if joint.lower is not None and (
                 low < float(joint.lower) - 1e-8
