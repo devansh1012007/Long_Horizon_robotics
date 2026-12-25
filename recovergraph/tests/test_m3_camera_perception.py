@@ -375,6 +375,24 @@ class TestPerceptionService:
         assert detector.calls == 0
         service.stop()
 
+    def test_persistence_failure_does_not_mutate_live_tracker(self):
+        class FailingStore:
+            def save(self, *_args, **_kwargs):
+                raise OSError("disk unavailable")
+
+        camera = QueueCamera([make_frame()])
+        tracker = ObjectTracker(confirm_hits=1)
+        service = PerceptionService(
+            camera, ConstantDetector(), calibration=make_calibration(),
+            tracker=tracker, observation_store=FailingStore())
+        service.start()
+        result = service.observe(now=100.1)
+        assert not result.accepted_frame
+        assert result.reason == "observation_persistence_failed"
+        assert result.persistence_error == "OSError"
+        assert tracker.tracks == []
+        service.stop()
+
     def test_stored_scene_expires_before_later_motion_review(self):
         camera = QueueCamera([make_frame()])
         service = PerceptionService(
