@@ -82,6 +82,9 @@ class CameraFrame:
             return False
         if self.age(now) > max_age_s:
             return False
+        if (not math.isfinite(float(min_quality))
+                or not 0.0 <= min_quality <= 1.0):
+            return False
         if (not math.isfinite(float(self.quality))
                 or not min_quality <= self.quality <= 1.0):
             return False
