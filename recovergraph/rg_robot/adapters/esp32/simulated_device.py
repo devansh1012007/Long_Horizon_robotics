@@ -160,6 +160,11 @@ class SimulatedEsp32Device:
             while len(self._command_cache) > COMMAND_CACHE_SIZE:
                 self._command_cache.popitem(last=False)
         if response is not None:
+            # Publish the simulated commanded pose before the correlated ACK.
+            # This ensures callers that return on ACK cannot observe a
+            # stale pre-command telemetry sample as the latest state.
+            if env.type == P.TRAJECTORY_SEGMENT and response.type == P.ACK:
+                self._send_telemetry()
             self._send(response)
         self._publish_pending_fault()
 
