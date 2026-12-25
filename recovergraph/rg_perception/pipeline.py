@@ -38,7 +38,8 @@ class PerceptionResult:
     @property
     def usable_for_motion_review(self) -> bool:
         return (self.camera_available and self.accepted_frame
-                and self.reason is None and self.persistence_error is None)
+                and self.reason is None and self.persistence_error is None
+                and self.observation_record_id is not None)
 
     def to_dict(self) -> dict:
         return {
