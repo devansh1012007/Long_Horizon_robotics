@@ -240,6 +240,8 @@ class CalibrationStore:
             if isinstance(exc, CalibrationError):
                 raise
             raise CalibrationError(f"cannot read calibration artifact: {exc}") from exc
+        if artifact.camera_id != camera_id:
+            raise CalibrationError("calibration artifact camera identity does not match its path")
         if require_approved and not artifact.usable_for_planar_perception:
             raise CalibrationError("current calibration is not approved for planar perception")
         return artifact
@@ -252,11 +254,14 @@ class CalibrationStore:
             raise CalibrationError(f"calibration version {version} does not exist")
         try:
             with path.open("r", encoding="utf-8") as stream:
-                return CalibrationArtifact.from_dict(json.load(stream))
+                artifact = CalibrationArtifact.from_dict(json.load(stream))
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, CalibrationError):
                 raise
             raise CalibrationError(f"cannot read calibration artifact: {exc}") from exc
+        if artifact.camera_id != camera_id or artifact.version != version:
+            raise CalibrationError("calibration artifact identity does not match its version path")
+        return artifact
 
     def versions(self, camera_id: str) -> list[int]:
         folder = self._camera_dir(camera_id)
