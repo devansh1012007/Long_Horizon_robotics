@@ -431,6 +431,40 @@ class TestPerceptionService:
         assert store.load("cam", result.observation_record_id)["image"].shape == (4, 4, 3)
         service.stop()
 
+    def test_approved_3d_calibration_can_gate_rgbd_perception(self, tmp_path):
+        store = CalibrationStore(tmp_path / "calibration")
+        store.save(CalibrationArtifact(
+            camera_id="cam", version=1, created_at=100.0,
+            image_width=4, image_height=4,
+            approved=False, approved_by=None,
+            intrinsics=CameraIntrinsics(
+                width=4, height=4, fx=100.0, fy=100.0,
+                cx=2.0, cy=2.0, calibration_version=1),
+        ))
+        wizard = CalibrationWizard("cam", store)
+        camera_points = np.asarray([
+            [0.0, 0.0, 0.0], [0.1, 0.0, 0.0],
+            [0.0, 0.1, 0.0], [0.0, 0.0, 0.1],
+        ])
+        robot_points = camera_points + np.asarray([0.0, 0.0, 0.2])
+        wizard.fit_camera_to_robot(
+            camera_points, robot_points,
+            image_width=4, image_height=4,
+            camera_frame="camera_optical", robot_base_frame="arm_base")
+        approved = wizard.approve_current("operator-3d")
+        assert approved.usable_for_3d_perception
+        camera = QueueCamera([make_frame(
+            timestamp=100.0, calibration_version=approved.version)])
+        service = PerceptionService(
+            camera, ConstantDetector(), calibration=approved,
+            tracker=ObjectTracker(confirm_hits=1),
+            observation_store=CameraObservationStore(tmp_path / "observations"))
+        service.start()
+        result = service.observe(now=100.1)
+        assert result.usable_for_motion_review
+        assert result.frame["calibration_version"] == approved.version
+        service.stop()
+
     def test_stale_and_mismatched_calibration_frames_never_update_tracks(self):
         stale = make_frame(timestamp=90.0)
         mismatched = make_frame(timestamp=100.0, calibration_version=2)
