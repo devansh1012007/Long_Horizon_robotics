@@ -63,6 +63,10 @@ class CalibrationArtifact:
 
     @property
     def usable_for_3d_perception(self) -> bool:
+        try:
+            _validate_artifact(self)
+        except (CalibrationError, TypeError, ValueError):
+            return False
         return bool(
             self.approved
             and self.intrinsics is not None
@@ -75,6 +79,10 @@ class CalibrationArtifact:
 
     @property
     def usable_for_planar_perception(self) -> bool:
+        try:
+            _validate_artifact(self)
+        except (CalibrationError, TypeError, ValueError):
+            return False
         return bool(
             self.approved
             and self.homography is not None
@@ -300,6 +308,9 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
         if artifact.approved and artifact.intrinsics is None:
             raise CalibrationError(
                 "approved 3D camera-to-robot extrinsics require camera intrinsics")
+    elif artifact.extrinsics_calibration_version != 0:
+        raise CalibrationError(
+            "3D extrinsics version is set but no camera-to-robot transform exists")
     if artifact.approved and artifact.homography is None and not artifact.has_3d_extrinsics:
         raise CalibrationError(
             "approved calibration requires a workspace homography or 3D extrinsics")
@@ -751,7 +762,7 @@ class CalibrationWizard:
         return artifact
 
     def approve_current(self, operator_id: str) -> CalibrationArtifact:
-        """Create a new approved version of the current valid tabletop mapping."""
+        """Create a new operator-approved version of the current calibration."""
         if not isinstance(operator_id, str) or not operator_id.strip():
             raise CalibrationError("operator_id is required for approval")
         current = self.store.load_current(self.camera_id)
@@ -768,10 +779,9 @@ class CalibrationWizard:
         self._robot_base_frame = current.robot_base_frame
         self._tool_frame = current.tool_frame
         self._workspace_frame = current.workspace_frame
-        if self._homography is not None:
-            if self._homography.rms_m > self.max_reprojection_rms_m:
-                raise CalibrationError(
-                    "current homography exceeds the configured RMS gate")
+        if (self._homography is not None
+                and self._homography.rms_m <= self.max_reprojection_rms_m
+                and self._homography.max_rms_m <= self.max_reprojection_rms_m):
             return self.commit(
                 approve=True, operator_id=operator_id, require_planar=True)
         if (self._rotation_camera_to_robot is not None
@@ -781,5 +791,8 @@ class CalibrationWizard:
                 and self._extrinsics_rms_m <= self.max_extrinsics_rms_m):
             return self.commit(
                 approve=True, operator_id=operator_id, require_planar=False)
+        if self._homography is not None:
+            raise CalibrationError(
+                "current homography exceeds the configured RMS gate")
         raise CalibrationError(
             "cannot approve without a valid tabletop homography or 3D transform")
