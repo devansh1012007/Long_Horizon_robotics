@@ -179,11 +179,12 @@ class TestRtspCameraSource:
         return capture
 
     def test_open_capture_and_health_redacts_credentials(self, monkeypatch):
-        self._fake_cv2(monkeypatch)
+        capture = self._fake_cv2(monkeypatch)
         source = RtspCameraSource(
             "rtsp://operator:secret@camera.local:554/live?token=hide",
             camera_id="overhead-cam")
         source.open()
+        assert capture.params == [53, 5000, 54, 1000]
         frame = source.capture(calibration_version=9)
         assert frame is not None
         assert frame.camera_id == "overhead-cam"
