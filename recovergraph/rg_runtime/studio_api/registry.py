@@ -189,13 +189,13 @@ class RobotStudioHandle:
         feedback = bool(capabilities and capabilities.get("joint_feedback"))
         q = []
         for name in self.runtime.profile.joint_order:
-            value = readings.get(name, {}).get("measured") if feedback else None
-            if value is None:
-                value = readings.get(name, {}).get("commanded")
+            reading = readings.get(name, {})
+            value = reading.get("measured") if feedback else reading.get("commanded")
             if value is None or not math.isfinite(float(value)):
+                source = "measured" if feedback else "commanded"
                 return {
                     "available": False,
-                    "reason": f"joint_state_unavailable:{name}",
+                    "reason": f"{source}_joint_state_unavailable:{name}",
                     "links": [],
                     "state_source": "none",
                 }
