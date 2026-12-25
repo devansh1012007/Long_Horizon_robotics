@@ -14,7 +14,7 @@ from .camera_source import CameraFrame, CameraSource
 
 
 class RtspCameraSource(CameraSource):
-    """RTSP/RSTP-over-TLS frame source through OpenCV VideoCapture."""
+    """RTSP-over-TLS or RTSP frame source through OpenCV VideoCapture."""
 
     def __init__(
         self,
@@ -62,26 +62,36 @@ class RtspCameraSource(CameraSource):
                 "RTSP capture requires OpenCV with FFmpeg support "
                 "(pip install recovergraph[camera])") from exc
 
-        capture = cv2.VideoCapture()
         backend = getattr(cv2, "CAP_FFMPEG", 0)
-        opened = capture.open(self.url, backend)
+        params = []
+        open_timeout_prop = getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None)
+        read_timeout_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
+        if open_timeout_prop is not None:
+            params.extend([
+                open_timeout_prop, int(self.open_timeout_s * 1000)])
+        if read_timeout_prop is not None:
+            params.extend([
+                read_timeout_prop, int(self.read_timeout_s * 1000)])
+
+        # FFmpeg's timeout properties must be supplied during open; setting
+        # them after VideoCapture.open() does not bound an already-blocked
+        # connection/read operation.
+        capture = cv2.VideoCapture()
+        try:
+            opened = (capture.open(self.url, backend, params)
+                      if params else capture.open(self.url, backend))
+        except TypeError:
+            # Older OpenCV Python bindings may not expose the params overload.
+            opened = capture.open(self.url, backend)
         if not opened or not capture.isOpened():
             capture.release()
             self._capture = None
             self._last_error = "rtsp_open_failed"
             raise RuntimeError("could not open the RTSP camera stream")
 
-        # These properties are not supported by every OpenCV/backend build.
-        # Failure to set them does not convert a failed frame into a valid one.
         buffer_prop = getattr(cv2, "CAP_PROP_BUFFERSIZE", None)
         if buffer_prop is not None:
             capture.set(buffer_prop, 1)
-        open_timeout_prop = getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None)
-        if open_timeout_prop is not None:
-            capture.set(open_timeout_prop, int(self.open_timeout_s * 1000))
-        read_timeout_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
-        if read_timeout_prop is not None:
-            capture.set(read_timeout_prop, int(self.read_timeout_s * 1000))
         if self.width is not None:
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         if self.height is not None:
