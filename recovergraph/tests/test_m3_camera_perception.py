@@ -347,6 +347,20 @@ class TestPerceptionService:
         assert detector.calls == 0
         service.stop()
 
+    def test_camera_resolution_mismatch_blocks_detector(self):
+        frame = CameraFrame.capture(
+            "cam", np.zeros((5, 4, 3), dtype=np.uint8),
+            timestamp=100.0, calibration_version=5)
+        camera = QueueCamera([frame])
+        detector = ConstantDetector()
+        service = PerceptionService(
+            camera, detector, calibration=make_calibration(width=4, height=4))
+        service.start()
+        result = service.observe(now=100.1)
+        assert result.reason == "camera_resolution_mismatch"
+        assert detector.calls == 0
+        service.stop()
+
     def test_stored_scene_expires_before_later_motion_review(self):
         camera = QueueCamera([make_frame()])
         service = PerceptionService(
