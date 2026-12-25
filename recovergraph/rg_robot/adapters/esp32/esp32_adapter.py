@@ -207,7 +207,8 @@ class Esp32RobotAdapter(RobotAdapter):
 
     # -- motion ---------------------------------------------------------------------------- #
     def move_to_joint_positions(self, positions: dict,
-                                duration_s: float) -> CommandAck:
+                                duration_s: float,
+                                command_id: str | None = None) -> CommandAck:
         assert self._protocol is not None and self._profile is not None
         self.get_capabilities().require("joint_control")
         positions_match_profile(positions, self._profile.joint_order)
