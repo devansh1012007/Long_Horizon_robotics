@@ -259,7 +259,9 @@ class TestEsp32AdapterEndToEnd:
             [a.min_position for a in profile.actuators],
             [a.max_position for a in profile.actuators])
         device.start()
-        adapter = Esp32RobotAdapter(host_end, device_id=profile.robot.id)
+        adapter = Esp32RobotAdapter(
+            host_end, device_id=profile.robot.id,
+            environment="esp32_protocol_simulation")
         adapter.connect(profile)
         return profile, device, adapter
 
@@ -273,7 +275,7 @@ class TestEsp32AdapterEndToEnd:
             state = adapter.get_robot_state()
             assert state.connected is True
             # §3.1: hardware environment, never presented as simulation
-            assert adapter.environment == "hardware"
+            assert adapter.environment == "esp32_protocol_simulation"
         finally:
             adapter.disconnect()
             device.stop()

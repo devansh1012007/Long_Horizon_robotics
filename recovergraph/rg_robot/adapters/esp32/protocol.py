@@ -19,6 +19,7 @@ and device semantics cannot drift.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import time
@@ -43,6 +44,7 @@ FAULT = "fault"
 
 HOST_MESSAGES = (HELLO, HEARTBEAT, TRAJECTORY_SEGMENT, GRIPPER, STOP,
                  RESET_FAULT)
+MUTATING_MESSAGES = (TRAJECTORY_SEGMENT, GRIPPER, STOP, RESET_FAULT)
 DEVICE_MESSAGES = (ACK, NACK, TELEMETRY, FAULT)
 
 
@@ -60,6 +62,7 @@ class RejectionReason:
     EXPIRED = "expired_command"
     UNKNOWN_DRIVER = "unknown_driver"
     FAULT_STATE = "fault_state_active"
+    COMMAND_ID_CONFLICT = "command_id_conflict"
 
 
 @dataclass
@@ -114,21 +117,51 @@ class Envelope:
         if not isinstance(d, dict):
             raise CommandValidationError(RejectionReason.MALFORMED_MESSAGE,
                                         "message is not an object")
-        for key in ("version", "type", "device_id", "sequence", "timestamp"):
+        for key in ("version", "type", "device_id", "boot_id",
+                    "sequence", "timestamp"):
             if key not in d:
                 raise CommandValidationError(
                     RejectionReason.MALFORMED_MESSAGE,
                     f"missing field {key!r}")
+        timestamp = d["timestamp"]
+        if (isinstance(timestamp, bool)
+                or not isinstance(timestamp, (int, float))
+                or not math.isfinite(float(timestamp))):
+            raise CommandValidationError(
+                RejectionReason.MALFORMED_MESSAGE,
+                "timestamp must be a finite JSON number")
         return Envelope(
             version=int(d["version"]), type=str(d["type"]),
             device_id=str(d["device_id"]),
-            boot_id=str(d.get("boot_id", "")),
+            boot_id=str(d["boot_id"]),
             sequence=int(d["sequence"]),
             command_id=d.get("command_id"),
-            timestamp=float(d["timestamp"]),
+            timestamp=float(timestamp),
             payload={k: v for k, v in d.items()
                      if k not in {"version", "type", "device_id", "boot_id",
                                   "sequence", "command_id", "timestamp"}})
+
+
+def command_fingerprint(env: Envelope) -> str:
+    """Stable payload fingerprint for command-ID idempotency.
+
+    Sequence and timestamp are excluded so a transport retry may carry a
+    fresh sequence while still replaying the original result. Non-finite
+    numbers are serialized deliberately here: validation, not fingerprint
+    calculation, must produce the machine-readable rejection.
+    """
+    canonical = json.dumps(
+        {
+            "type": env.type,
+            "device_id": env.device_id,
+            "boot_id": env.boot_id,
+            "payload": env.payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # --------------------------------------------------------------------------- #
@@ -199,6 +232,7 @@ class DeviceProtocolState:
     boot_id: str = ""
     fault_active: bool = False
     emergency_stop: bool = False
+    local_reset_authorized: bool = False
     last_sequence: int = 0
 
 
@@ -215,10 +249,15 @@ def validate_command(env: Envelope, state: DeviceProtocolState,
         raise CommandValidationError(
             RejectionReason.DEVICE_ID_MISMATCH,
             f"this device is {state.device_id!r}")
-    if state.boot_id and env.boot_id and env.boot_id != state.boot_id:
+    if state.boot_id and env.type != HELLO and env.boot_id != state.boot_id:
         raise CommandValidationError(
             RejectionReason.BOOT_ID_MISMATCH,
             "host is talking to a stale firmware session (device rebooted?)")
+    if env.type in MUTATING_MESSAGES and (
+            not isinstance(env.command_id, str) or not env.command_id.strip()):
+        raise CommandValidationError(
+            RejectionReason.MALFORMED_MESSAGE,
+            "mutating commands require a non-empty command_id")
     if env.sequence <= state.last_sequence:
         raise CommandValidationError(
             RejectionReason.STALE_SEQUENCE,
@@ -228,6 +267,15 @@ def validate_command(env: Envelope, state: DeviceProtocolState,
         raise CommandValidationError(
             RejectionReason.FAULT_STATE,
             "device is faulted or e-stopped (reset_fault first)")
+    if env.type == RESET_FAULT and state.fault_active:
+        if state.emergency_stop:
+            raise CommandValidationError(
+                RejectionReason.FAULT_STATE,
+                "physical emergency stop is still asserted")
+        if not state.local_reset_authorized:
+            raise CommandValidationError(
+                "local_reset_required",
+                "fault reset requires a local hardware reset authorization")
     if env.type == TRAJECTORY_SEGMENT:
         positions = env.payload.get("positions")
         if not isinstance(positions, list) or \
@@ -272,12 +320,28 @@ def ack(env: Envelope, status: str = "accepted",
         command_id=env.command_id, timestamp=time.time(), payload=payload)
 
 
+def fault(state: DeviceProtocolState, reason: str,
+          sequence: int) -> Envelope:
+    """Device fault event, separate from a command acknowledgement."""
+    return Envelope(
+        version=PROTOCOL_VERSION, type=FAULT,
+        device_id=state.device_id, boot_id=state.boot_id,
+        sequence=sequence, command_id=None, timestamp=time.time(),
+        payload={
+            "reason": str(reason),
+            "fault_active": bool(state.fault_active),
+            "emergency_stop": bool(state.emergency_stop),
+        },
+    )
+
+
 def telemetry(state: DeviceProtocolState, positions: list,
-              sequence: int, extras: dict | None = None) -> Envelope:
+              sequence: int, extras: dict | None = None,
+              commanded: bool = True) -> Envelope:
     """Device telemetry reports *commanded* joint values unless the
     hardware measures them (``joint_feedback`` capability §4.2)."""
     payload = {"positions": [float(x) for x in positions],
-               "commanded": True,
+               "commanded": bool(commanded),
                "fault_active": state.fault_active,
                "emergency_stop": state.emergency_stop}
     if extras:
