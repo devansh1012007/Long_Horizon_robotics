@@ -392,7 +392,7 @@ class TestDepthPoseEstimator:
         frame = make_frame(depth=np.full((4, 4), 1.25, dtype=np.float32))
         estimate = estimator.project_frame_pixel(frame, 2, 2)
         assert estimate.position == pytest.approx((0.0, 0.0, 1.25))
-        with pytest.raises(ValueError, match="no aligned depth"):
+        with pytest.raises(ValueError, match="does not contain an aligned depth map"):
             estimator.project_frame_pixel(make_frame(), 1, 1)
 
     def test_rejects_invalid_depth_and_non_rigid_transform(self):
