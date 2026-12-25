@@ -19,6 +19,7 @@ and device semantics cannot drift.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import time
@@ -61,6 +62,7 @@ class RejectionReason:
     EXPIRED = "expired_command"
     UNKNOWN_DRIVER = "unknown_driver"
     FAULT_STATE = "fault_state_active"
+    COMMAND_ID_CONFLICT = "command_id_conflict"
 
 
 @dataclass
@@ -138,6 +140,28 @@ class Envelope:
             payload={k: v for k, v in d.items()
                      if k not in {"version", "type", "device_id", "boot_id",
                                   "sequence", "command_id", "timestamp"}})
+
+
+def command_fingerprint(env: Envelope) -> str:
+    """Stable payload fingerprint for command-ID idempotency.
+
+    Sequence and timestamp are excluded so a transport retry may carry a
+    fresh sequence while still replaying the original result. Non-finite
+    numbers are serialized deliberately here: validation, not fingerprint
+    calculation, must produce the machine-readable rejection.
+    """
+    canonical = json.dumps(
+        {
+            "type": env.type,
+            "device_id": env.device_id,
+            "boot_id": env.boot_id,
+            "payload": env.payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # --------------------------------------------------------------------------- #
