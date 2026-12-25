@@ -141,8 +141,10 @@ class TestRtspCameraSource:
                 self.url = None
                 self.released = False
 
-            def open(self, url, backend):
+            def open(self, url, backend, params=None):
                 self.url = url
+                self.backend = backend
+                self.params = list(params or [])
                 self.opened = True
                 return True
 
