@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .cameras.camera_source import CameraFrame
+from .cameras.camera_source import CameraFrame, FrameHealth
 
 
 class ObservationStoreError(ValueError):
@@ -71,10 +71,20 @@ class CameraObservationStore:
             raise ObservationStoreError("RGB image must have shape (height, width, 3)")
         if image.shape[:2] != (frame.height, frame.width):
             raise ObservationStoreError("RGB image dimensions do not match frame metadata")
-        if not np.isfinite(frame.timestamp):
-            raise ObservationStoreError("frame timestamp must be finite")
-        if not 0.0 <= frame.quality <= 1.0:
-            raise ObservationStoreError("frame quality must be in [0, 1]")
+        if (not np.isfinite(frame.timestamp) or frame.timestamp < 0):
+            raise ObservationStoreError(
+                "frame timestamp must be finite and non-negative")
+        if frame.health is not FrameHealth.OK:
+            raise ObservationStoreError("only healthy camera frames can be archived")
+        if (not np.isfinite(frame.quality) or not 0.0 <= frame.quality <= 1.0):
+            raise ObservationStoreError("frame quality must be finite and in [0, 1]")
+        if (isinstance(frame.calibration_version, bool)
+                or not isinstance(frame.calibration_version, int)
+                or frame.calibration_version < 0):
+            raise ObservationStoreError("calibration_version must be a non-negative integer")
+        if (isinstance(frame.frame_id, bool)
+                or not isinstance(frame.frame_id, int) or frame.frame_id <= 0):
+            raise ObservationStoreError("frame_id must be a positive integer")
 
         saved_at = time.time()
         record_id = (
@@ -152,6 +162,18 @@ class CameraObservationStore:
         if metadata.get("record_id") != record_id or metadata.get("camera_id") != camera_id:
             raise ObservationStoreError("observation record identity does not match its path")
         frame_meta = metadata.get("frame", {})
+        if (not isinstance(frame_meta, dict)
+                or frame_meta.get("camera_id") != camera_id
+                or isinstance(frame_meta.get("frame_id"), bool)
+                or not isinstance(frame_meta.get("frame_id"), int)
+                or isinstance(frame_meta.get("calibration_version"), bool)
+                or not isinstance(frame_meta.get("calibration_version"), int)
+                or frame_meta.get("calibration_version") < 0
+                or not isinstance(frame_meta.get("timestamp"), (int, float))
+                or not np.isfinite(frame_meta.get("timestamp"))
+                or frame_meta.get("timestamp") < 0
+                or frame_meta.get("health") != FrameHealth.OK.value):
+            raise ObservationStoreError("stored frame identity or metadata is invalid")
         if rgb.ndim != 3 or rgb.shape[2] != 3:
             raise ObservationStoreError("stored RGB frame is corrupt")
         if rgb.shape[:2] != (frame_meta.get("height"), frame_meta.get("width")):
