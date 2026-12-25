@@ -21,7 +21,41 @@ dependencies = [
 dev = ["pytest>=8", "ruff"]
 
 [tool.setuptools]
-packages = ["rg_core", "rgsim", "systems"]
+packages = [
+  "rg_core",
+  "rgsim",
+  "systems",
+  "rg_robot",
+  "rg_robot.interfaces",
+  "rg_robot.registry",
+  "rg_robot.profiles",
+  "rg_robot.kinematics",
+  "rg_robot.trajectory",
+  "rg_robot.gripper",
+  "rg_robot.adapters",
+  "rg_robot.adapters.simulation",
+  "rg_robot.adapters.esp32",
+  "rg_robot.adapters.ros2",
+  "rg_robot.adapters.vendor",
+  "rg_motion",
+  "rg_motion.planner",
+  "rg_motion.skills",
+  "rg_motion.grasp",
+  "rg_motion.validation",
+  "rg_perception",
+  "rg_perception.cameras",
+  "rg_perception.calibration",
+  "rg_perception.detection",
+  "rg_perception.tracking",
+  "rg_perception.estimation",
+  "rg_perception.verification",
+  "rg_runtime",
+  "rg_runtime.safety",
+  "rg_runtime.sessions",
+  "rg_runtime.execution",
+  "rg_runtime.telemetry",
+  "rg_runtime.gateway",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

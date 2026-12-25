@@ -81,6 +81,28 @@ flowchart LR
 | `deploy/` | Dashboard container and Nginx configuration |
 | `docker-compose.yml` | Multi-service local stack |
 | `scripts/` | Engine smoke check and full-stack end-to-end workflow |
+| `firmware/` | Reference ESP32 controller firmware (protocol skeleton, Milestone 2) |
+| `apps/robot-studio/` | Dedicated robot-operator application scaffold (Milestone 4) |
+
+## Robotics platform (proposed)
+
+Beyond the research console, RecoverGraph is growing a hardware-agnostic
+robotics platform ([spec v0.1](recovergraph/docs/specs/robotics-platform-v0.1.md),
+[ADRs 007-016](recovergraph/docs/adr/)): robot adapters and profiles,
+ESP32 control, camera perception and calibration, motion planning, an
+independent articulated safety supervisor, and a dedicated Robot Studio
+operator app. The research engine, recovery algorithms and published
+results stay untouched — hardware and simulation stay strictly separated.
+
+| Package | Role |
+|---|---|
+| `recovergraph/rg_robot/` | Adapter contracts, capability manifests, robot profiles, URDF FK/IK, trajectories, ESP32 protocol + simulation adapters |
+| `recovergraph/rg_motion/` | Motion planner, skill library, grasp synthesis, trajectory validation |
+| `recovergraph/rg_perception/` | Camera sources, calibration, detection, tracking, outcome verification |
+| `recovergraph/rg_runtime/` | Independent safety supervisor, control leases, execution ledger, state machine |
+| `recovergraph/docs/robotics/` | [IRobots absorption plan](recovergraph/docs/robotics/irobots-absorption-plan.md) and the [ESP32 protocol](recovergraph/docs/robotics/esp32-protocol.md) |
+
+New tests run with the existing suites: `python3 -m pytest recovergraph/tests -q`.
 
 ## Run locally
 
