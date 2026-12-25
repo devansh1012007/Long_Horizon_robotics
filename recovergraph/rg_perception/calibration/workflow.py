@@ -20,7 +20,7 @@ import numpy as np
 
 from ..cameras.camera_source import CameraFrame
 from . import CalibrationError
-from .extrinsics import PlanarExtrinsics
+from .extrinsics import PlanarExtrinsics, solve_camera_to_robot
 from .homography import HomographyCalibration, fit_homography
 from .intrinsics import CameraIntrinsics, calibrate_chessboard
 from .marker_calibration import detect_aruco
@@ -41,10 +41,37 @@ class CalibrationArtifact:
     max_reprojection_rms_m: float = 0.005
     intrinsics: CameraIntrinsics | None = None
     homography: HomographyCalibration | None = None
+    rotation_camera_to_robot: np.ndarray | None = None
+    translation_camera_to_robot: np.ndarray | None = None
+    extrinsics_rms_m: float | None = None
+    max_extrinsics_rms_m: float = 0.005
+    extrinsics_calibration_version: int = 0
+    camera_frame: str | None = None
+    robot_base_frame: str | None = None
+    tool_frame: str | None = None
+    workspace_frame: str | None = None
 
     @property
     def has_planar_workspace(self) -> bool:
         return self.homography is not None
+
+    @property
+    def has_3d_extrinsics(self) -> bool:
+        return (self.rotation_camera_to_robot is not None
+                and self.translation_camera_to_robot is not None
+                and self.extrinsics_rms_m is not None)
+
+    @property
+    def usable_for_3d_perception(self) -> bool:
+        return bool(
+            self.approved
+            and self.intrinsics is not None
+            and self.has_3d_extrinsics
+            and self.extrinsics_calibration_version == self.version
+            and self.extrinsics_rms_m <= self.max_extrinsics_rms_m
+            and self.camera_frame
+            and self.robot_base_frame
+        )
 
     @property
     def usable_for_planar_perception(self) -> bool:
@@ -69,6 +96,18 @@ class CalibrationArtifact:
             calibration_version=self.version,
         )
 
+    def depth_pose_estimator(self):
+        """Build the RGB-D projector only from approved, version-matched 3D data."""
+        if not self.usable_for_3d_perception:
+            raise CalibrationError(
+                "approved intrinsics and calibrated camera-to-robot extrinsics are required")
+        from ..estimation.pose_estimator import DepthPoseEstimator
+        return DepthPoseEstimator(
+            self.intrinsics,
+            rotation_camera_to_robot=self.rotation_camera_to_robot,
+            translation_camera_to_robot=self.translation_camera_to_robot,
+        )
+
     def to_dict(self) -> dict:
         return {
             "schema_version": 1,
@@ -83,6 +122,19 @@ class CalibrationArtifact:
             "max_reprojection_rms_m": self.max_reprojection_rms_m,
             "intrinsics": self.intrinsics.to_dict() if self.intrinsics else None,
             "homography": self.homography.to_dict() if self.homography else None,
+            "rotation_camera_to_robot": (
+                self.rotation_camera_to_robot.tolist()
+                if self.rotation_camera_to_robot is not None else None),
+            "translation_camera_to_robot": (
+                self.translation_camera_to_robot.tolist()
+                if self.translation_camera_to_robot is not None else None),
+            "extrinsics_rms_m": self.extrinsics_rms_m,
+            "max_extrinsics_rms_m": self.max_extrinsics_rms_m,
+            "extrinsics_calibration_version": self.extrinsics_calibration_version,
+            "camera_frame": self.camera_frame,
+            "robot_base_frame": self.robot_base_frame,
+            "tool_frame": self.tool_frame,
+            "workspace_frame": self.workspace_frame,
         }
 
     @staticmethod
@@ -121,6 +173,22 @@ class CalibrationArtifact:
                         if intrinsics_data else None),
             homography=(HomographyCalibration.from_dict(homography_data)
                         if homography_data else None),
+            rotation_camera_to_robot=(
+                np.asarray(data["rotation_camera_to_robot"], dtype=float)
+                if data.get("rotation_camera_to_robot") is not None else None),
+            translation_camera_to_robot=(
+                np.asarray(data["translation_camera_to_robot"], dtype=float)
+                if data.get("translation_camera_to_robot") is not None else None),
+            extrinsics_rms_m=(
+                float(data["extrinsics_rms_m"])
+                if data.get("extrinsics_rms_m") is not None else None),
+            max_extrinsics_rms_m=float(data.get("max_extrinsics_rms_m", 0.005)),
+            extrinsics_calibration_version=int(
+                data.get("extrinsics_calibration_version", 0)),
+            camera_frame=data.get("camera_frame"),
+            robot_base_frame=data.get("robot_base_frame"),
+            tool_frame=data.get("tool_frame"),
+            workspace_frame=data.get("workspace_frame"),
         )
         _validate_artifact(artifact)
         return artifact
@@ -139,13 +207,15 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
             or not isinstance(artifact.image_height, int)):
         raise CalibrationError("calibration image dimensions must be integers")
     numeric = (artifact.created_at, artifact.table_z,
-               artifact.max_reprojection_rms_m)
+               artifact.max_reprojection_rms_m, artifact.max_extrinsics_rms_m)
     if not all(math.isfinite(float(value)) for value in numeric):
         raise CalibrationError("calibration metadata must be finite")
     if artifact.image_width <= 0 or artifact.image_height <= 0:
         raise CalibrationError("calibration image dimensions must be positive")
     if artifact.max_reprojection_rms_m <= 0:
         raise CalibrationError("maximum reprojection RMS must be positive")
+    if artifact.max_extrinsics_rms_m <= 0:
+        raise CalibrationError("maximum extrinsics RMS must be positive")
     if artifact.approved and not (
             isinstance(artifact.approved_by, str) and artifact.approved_by.strip()):
         raise CalibrationError("approved calibration requires approved_by")
@@ -184,6 +254,42 @@ def _validate_artifact(artifact: CalibrationArtifact) -> None:
             raise CalibrationError("intrinsics RMS must be finite and non-negative")
         if intrinsics.calibration_version not in (0, artifact.version):
             raise CalibrationError("intrinsics version does not match its artifact")
+
+    transform_parts = (
+        artifact.rotation_camera_to_robot,
+        artifact.translation_camera_to_robot,
+        artifact.extrinsics_rms_m,
+    )
+    if any(value is not None for value in transform_parts):
+        if not all(value is not None for value in transform_parts):
+            raise CalibrationError(
+                "camera-to-robot rotation, translation and RMS must be stored together")
+        rotation = np.asarray(artifact.rotation_camera_to_robot, dtype=float)
+        translation = np.asarray(artifact.translation_camera_to_robot, dtype=float)
+        if rotation.shape != (3, 3) or translation.shape != (3,):
+            raise CalibrationError("camera-to-robot transform must be 3x3 and 3D")
+        if not np.all(np.isfinite(rotation)) or not np.all(np.isfinite(translation)):
+            raise CalibrationError("camera-to-robot transform must be finite")
+        if (not np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-3)
+                or not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-3)):
+            raise CalibrationError("camera-to-robot rotation must be a proper rigid rotation")
+        if (not math.isfinite(float(artifact.extrinsics_rms_m))
+                or artifact.extrinsics_rms_m < 0
+                or artifact.extrinsics_rms_m > artifact.max_extrinsics_rms_m):
+            raise CalibrationError("camera-to-robot transform exceeds its RMS gate")
+        if artifact.extrinsics_calibration_version not in (0, artifact.version):
+            raise CalibrationError("3D extrinsics version does not match its artifact")
+        if (not isinstance(artifact.camera_frame, str) or not artifact.camera_frame.strip()
+                or not isinstance(artifact.robot_base_frame, str)
+                or not artifact.robot_base_frame.strip()):
+            raise CalibrationError(
+                "camera_frame and robot_base_frame are required for 3D extrinsics")
+        for name in (artifact.tool_frame, artifact.workspace_frame):
+            if name is not None and (not isinstance(name, str) or not name.strip()):
+                raise CalibrationError("optional coordinate frame names must be non-empty strings")
+        if artifact.approved and artifact.intrinsics is None:
+            raise CalibrationError(
+                "approved 3D camera-to-robot extrinsics require camera intrinsics")
 
 
 class CalibrationStore:
@@ -303,17 +409,29 @@ class CalibrationWizard:
         *,
         max_reprojection_rms_m: float = 0.005,
         max_intrinsics_rms_px: float | None = None,
+        max_extrinsics_rms_m: float = 0.005,
         max_frame_age_s: float = 1.0,
     ):
         self.camera_id = CalibrationStore._camera_key(camera_id)
         if not math.isfinite(max_reprojection_rms_m) or max_reprojection_rms_m <= 0:
             raise ValueError("max_reprojection_rms_m must be finite and positive")
+        if (not math.isfinite(max_extrinsics_rms_m)
+                or max_extrinsics_rms_m <= 0):
+            raise ValueError("max_extrinsics_rms_m must be finite and positive")
         if not math.isfinite(max_frame_age_s) or max_frame_age_s <= 0:
             raise ValueError("max_frame_age_s must be finite and positive")
         self.store = store
         self.max_reprojection_rms_m = float(max_reprojection_rms_m)
         self.max_intrinsics_rms_px = max_intrinsics_rms_px
+        self.max_extrinsics_rms_m = float(max_extrinsics_rms_m)
         self.max_frame_age_s = float(max_frame_age_s)
+        self._rotation_camera_to_robot: np.ndarray | None = None
+        self._translation_camera_to_robot: np.ndarray | None = None
+        self._extrinsics_rms_m: float | None = None
+        self._camera_frame: str | None = None
+        self._robot_base_frame: str | None = None
+        self._tool_frame: str | None = None
+        self._workspace_frame: str | None = None
         self._image_points: list[np.ndarray] = []
         self._world_points: list[np.ndarray] = []
         self._intrinsics_image_points: list[np.ndarray] = []
@@ -332,6 +450,13 @@ class CalibrationWizard:
             self._intrinsics = existing.intrinsics
             self._homography = existing.homography
             self._table_z = existing.table_z
+            self._rotation_camera_to_robot = existing.rotation_camera_to_robot
+            self._translation_camera_to_robot = existing.translation_camera_to_robot
+            self._extrinsics_rms_m = existing.extrinsics_rms_m
+            self._camera_frame = existing.camera_frame
+            self._robot_base_frame = existing.robot_base_frame
+            self._tool_frame = existing.tool_frame
+            self._workspace_frame = existing.workspace_frame
 
     def reset_capture_state(self) -> None:
         """Start collecting for a new image resolution without deleting history.
@@ -344,6 +469,13 @@ class CalibrationWizard:
         self._intrinsics = None
         self._homography = None
         self._table_z = 0.0
+        self._rotation_camera_to_robot = None
+        self._translation_camera_to_robot = None
+        self._extrinsics_rms_m = None
+        self._camera_frame = None
+        self._robot_base_frame = None
+        self._tool_frame = None
+        self._workspace_frame = None
         self._image_points.clear()
         self._world_points.clear()
         self._intrinsics_image_points.clear()
@@ -427,6 +559,69 @@ class CalibrationWizard:
             approve=approve, operator_id=operator_id,
             require_planar=False)
 
+    def fit_camera_to_robot(
+        self,
+        camera_points,
+        robot_points,
+        *,
+        image_width: int,
+        image_height: int,
+        camera_frame: str,
+        robot_base_frame: str,
+        tool_frame: str | None = None,
+        workspace_frame: str | None = None,
+        max_rms_m: float | None = None,
+        approve: bool = False,
+        operator_id: str | None = None,
+    ) -> CalibrationArtifact:
+        """Fit and persist a 3D camera->robot transform from measured points.
+
+        The correspondences must be measured in both coordinate frames; no
+        simulator truth or planar homography is used as a 3D substitute.
+        Existing calibrated intrinsics are mandatory before an artifact can
+        become 3D-perception usable.
+        """
+        if self._intrinsics is None:
+            raise CalibrationError(
+                "calibrate camera intrinsics before fitting 3D extrinsics")
+        if (isinstance(image_width, bool) or not isinstance(image_width, int)
+                or isinstance(image_height, bool)
+                or not isinstance(image_height, int)
+                or image_width <= 0 or image_height <= 0):
+            raise ValueError("image_width and image_height must be positive integers")
+        size = (image_width, image_height)
+        if self._image_size is not None and self._image_size != size:
+            raise CalibrationError(
+                "3D extrinsics image resolution differs from camera intrinsics")
+        if (image_width != self._intrinsics.width
+                or image_height != self._intrinsics.height):
+            raise CalibrationError(
+                "3D extrinsics resolution must match calibrated camera intrinsics")
+        for value, name in ((camera_frame, "camera_frame"),
+                            (robot_base_frame, "robot_base_frame")):
+            if not isinstance(value, str) or not value.strip():
+                raise CalibrationError(f"{name} is required")
+        for value, name in ((tool_frame, "tool_frame"),
+                            (workspace_frame, "workspace_frame")):
+            if value is not None and (
+                    not isinstance(value, str) or not value.strip()):
+                raise CalibrationError(f"{name} must be a non-empty string")
+        rms_gate = self.max_extrinsics_rms_m if max_rms_m is None else max_rms_m
+        rotation, translation, rms = solve_camera_to_robot(
+            camera_points, robot_points, max_rms_m=rms_gate)
+        self._image_size = size
+        self._rotation_camera_to_robot = rotation
+        self._translation_camera_to_robot = translation
+        self._extrinsics_rms_m = rms
+        self._camera_frame = camera_frame.strip()
+        self._robot_base_frame = robot_base_frame.strip()
+        self._tool_frame = tool_frame.strip() if tool_frame else None
+        self._workspace_frame = workspace_frame.strip() if workspace_frame else None
+        self.max_extrinsics_rms_m = float(rms_gate)
+        return self.commit(
+            approve=approve, operator_id=operator_id,
+            require_planar=False)
+
     def fit_tabletop(
         self,
         image_points,
@@ -499,7 +694,8 @@ class CalibrationWizard:
     ) -> CalibrationArtifact:
         if self._image_size is None:
             raise CalibrationError("calibration has no image dimensions")
-        if self._intrinsics is None and self._homography is None:
+        if (self._intrinsics is None and self._homography is None
+                and self._rotation_camera_to_robot is None):
             raise CalibrationError("no calibration observations have been fitted")
         if require_planar and self._homography is None:
             raise CalibrationError("tabletop calibration is required")
@@ -524,6 +720,16 @@ class CalibrationWizard:
             max_reprojection_rms_m=self.max_reprojection_rms_m,
             intrinsics=self._intrinsics,
             homography=self._homography,
+            rotation_camera_to_robot=self._rotation_camera_to_robot,
+            translation_camera_to_robot=self._translation_camera_to_robot,
+            extrinsics_rms_m=self._extrinsics_rms_m,
+            max_extrinsics_rms_m=self.max_extrinsics_rms_m,
+            extrinsics_calibration_version=(
+                version if self._rotation_camera_to_robot is not None else 0),
+            camera_frame=self._camera_frame,
+            robot_base_frame=self._robot_base_frame,
+            tool_frame=self._tool_frame,
+            workspace_frame=self._workspace_frame,
         )
         _validate_artifact(artifact)
         self.store.save(artifact)
@@ -534,14 +740,29 @@ class CalibrationWizard:
         if not isinstance(operator_id, str) or not operator_id.strip():
             raise CalibrationError("operator_id is required for approval")
         current = self.store.load_current(self.camera_id)
-        if current.homography is None:
-            raise CalibrationError("cannot approve without a tabletop homography")
-        if current.homography.rms_m > self.max_reprojection_rms_m:
-            raise CalibrationError("current homography exceeds the configured RMS gate")
         self._image_size = (current.image_width, current.image_height)
         self._intrinsics = current.intrinsics
         self._homography = current.homography
         self._table_z = current.table_z
-        return self.commit(
-            approve=True, operator_id=operator_id,
-            require_planar=True)
+        self._rotation_camera_to_robot = current.rotation_camera_to_robot
+        self._translation_camera_to_robot = current.translation_camera_to_robot
+        self._extrinsics_rms_m = current.extrinsics_rms_m
+        self._camera_frame = current.camera_frame
+        self._robot_base_frame = current.robot_base_frame
+        self._tool_frame = current.tool_frame
+        self._workspace_frame = current.workspace_frame
+        if self._homography is not None:
+            if self._homography.rms_m > self.max_reprojection_rms_m:
+                raise CalibrationError(
+                    "current homography exceeds the configured RMS gate")
+            return self.commit(
+                approve=True, operator_id=operator_id, require_planar=True)
+        if (self._rotation_camera_to_robot is not None
+                and self._translation_camera_to_robot is not None
+                and self._intrinsics is not None
+                and self._extrinsics_rms_m is not None
+                and self._extrinsics_rms_m <= self.max_extrinsics_rms_m):
+            return self.commit(
+                approve=True, operator_id=operator_id, require_planar=False)
+        raise CalibrationError(
+            "cannot approve without a valid tabletop homography or 3D transform")
