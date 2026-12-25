@@ -19,11 +19,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff"]
+simulation = ["mujoco>=3.1"]
 
 [tool.setuptools]
 packages = [
   "rg_core",
   "rgsim",
+  "rgsim.articulated",
   "systems",
   "rg_robot",
   "rg_robot.interfaces",
