@@ -72,8 +72,8 @@ class DepthPoseEstimator:
         self,
         intrinsics: CameraIntrinsics,
         *,
-        rotation_camera_to_robot=None,
-        translation_camera_to_robot=(0.0, 0.0, 0.0),
+        rotation_camera_to_robot,
+        translation_camera_to_robot,
         yaw_variance: float = math.pi ** 2,
     ):
         if intrinsics.fx <= 0 or intrinsics.fy <= 0:
@@ -83,8 +83,10 @@ class DepthPoseEstimator:
         if not all(math.isfinite(float(x)) for x in (
                 intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)):
             raise ValueError("camera intrinsics must be finite")
-        rotation = (np.eye(3) if rotation_camera_to_robot is None
-                    else np.asarray(rotation_camera_to_robot, dtype=float))
+        if rotation_camera_to_robot is None or translation_camera_to_robot is None:
+            raise ValueError(
+                "a calibrated camera-to-robot rotation and translation are required")
+        rotation = np.asarray(rotation_camera_to_robot, dtype=float)
         translation = np.asarray(translation_camera_to_robot, dtype=float)
         if rotation.shape != (3, 3) or translation.shape != (3,):
             raise ValueError("camera-to-robot transform must be 3x3 and 3D")
@@ -96,9 +98,15 @@ class DepthPoseEstimator:
             raise ValueError("camera-to-robot rotation must have determinant +1")
         if not math.isfinite(yaw_variance) or yaw_variance <= 0:
             raise ValueError("yaw_variance must be finite and positive")
+        distortion = np.asarray(intrinsics.dist, dtype=float).reshape(-1)
+        if distortion.size not in (0, 4, 5, 8, 12, 14):
+            raise ValueError("camera distortion must contain 4, 5, 8, 12 or 14 coefficients")
+        if not np.all(np.isfinite(distortion)):
+            raise ValueError("camera distortion coefficients must be finite")
         self.intrinsics = intrinsics
         self.rotation = rotation
         self.translation = translation
+        self.distortion = distortion
         self.yaw_variance = float(yaw_variance)
 
     def project_pixel(
@@ -122,20 +130,34 @@ class DepthPoseEstimator:
         if pixel_sigma_px <= 0 or depth_sigma_m <= 0:
             raise ValueError("measurement uncertainties must be positive")
 
-        fx, fy = self.intrinsics.fx, self.intrinsics.fy
-        cx, cy = self.intrinsics.cx, self.intrinsics.cy
+        x_norm, y_norm = self._normalized_ray(u, v)
         point_camera = np.asarray([
-            (u - cx) * depth_m / fx,
-            (v - cy) * depth_m / fy,
+            x_norm * depth_m,
+            y_norm * depth_m,
             depth_m,
         ], dtype=float)
         point_robot = self.rotation @ point_camera + self.translation
 
-        jacobian = np.asarray([
-            [depth_m / fx, 0.0, (u - cx) / fx],
-            [0.0, depth_m / fy, (v - cy) / fy],
-            [0.0, 0.0, 1.0],
-        ], dtype=float)
+        if self.distortion.size and np.any(np.abs(self.distortion) > 1e-12):
+            # Numerically differentiate the undistortion map so pixel
+            # uncertainty is propagated through lens correction as well.
+            epsilon = 1e-3
+            x_du, y_du = self._normalized_ray(u + epsilon, v)
+            x_dv, y_dv = self._normalized_ray(u, v + epsilon)
+            dx_du, dy_du = (x_du - x_norm) / epsilon, (y_du - y_norm) / epsilon
+            dx_dv, dy_dv = (x_dv - x_norm) / epsilon, (y_dv - y_norm) / epsilon
+            jacobian = np.asarray([
+                [depth_m * dx_du, depth_m * dx_dv, x_norm],
+                [depth_m * dy_du, depth_m * dy_dv, y_norm],
+                [0.0, 0.0, 1.0],
+            ], dtype=float)
+        else:
+            fx, fy = self.intrinsics.fx, self.intrinsics.fy
+            jacobian = np.asarray([
+                [depth_m / fx, 0.0, (u - self.intrinsics.cx) / fx],
+                [0.0, depth_m / fy, (v - self.intrinsics.cy) / fy],
+                [0.0, 0.0, 1.0],
+            ], dtype=float)
         measurement_cov = np.diag([
             pixel_sigma_px ** 2,
             pixel_sigma_px ** 2,
@@ -153,6 +175,25 @@ class DepthPoseEstimator:
             position=tuple(float(x) for x in point_robot),
             cov_diag=covariance_diag,
             yaw_rad=float(yaw_rad),
+        )
+
+    def _normalized_ray(self, u: float, v: float) -> tuple[float, float]:
+        """Return normalized camera coordinates after lens distortion removal."""
+        if self.distortion.size and np.any(np.abs(self.distortion) > 1e-12):
+            try:
+                import cv2
+            except ImportError as exc:
+                raise RuntimeError(
+                    "distortion-aware RGB-D projection requires OpenCV; "
+                    "install recovergraph[camera]") from exc
+            pixel = np.asarray([[[float(u), float(v)]]], dtype=np.float64)
+            normalized = cv2.undistortPoints(
+                pixel, self.intrinsics.matrix, self.distortion)
+            return (float(normalized[0, 0, 0]),
+                    float(normalized[0, 0, 1]))
+        return (
+            (float(u) - self.intrinsics.cx) / self.intrinsics.fx,
+            (float(v) - self.intrinsics.cy) / self.intrinsics.fy,
         )
 
     def project_frame_pixel(
