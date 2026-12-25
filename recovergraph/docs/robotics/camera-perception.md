@@ -139,6 +139,65 @@ Approval is still a separate operation. The wizard can also collect at least
 three complete chessboard views for camera intrinsics. Intrinsics alone do
 not establish a tabletop mapping or a general camera-to-robot 3D transform.
 
+### Calibrating general 3D camera-to-robot extrinsics
+
+For RGB-D or multi-view 3D perception, first collect camera intrinsics, then
+measure the same non-collinear 3D calibration points in the camera optical
+frame and robot base frame. The fit uses a Kabsch rigid transform and a
+separate RMS gate. Do not derive 3D coordinates from the tabletop homography
+or simulator ground truth.
+
+```python
+import numpy as np
+
+from rg_perception.calibration import CalibrationStore, CalibrationWizard
+
+store = CalibrationStore("data/calibration")
+wizard = CalibrationWizard(
+    "overhead-cam",
+    store,
+    max_extrinsics_rms_m=0.005,
+)
+
+# The wizard must already contain intrinsics from chessboard calibration.
+camera_points_m = np.asarray([
+    [0.00, 0.00, 0.00],
+    [0.10, 0.00, 0.00],
+    [0.00, 0.10, 0.00],
+    [0.00, 0.00, 0.10],
+])
+robot_base_points_m = measured_robot_frame_points
+
+pending_3d = wizard.fit_camera_to_robot(
+    camera_points_m,
+    robot_base_points_m,
+    image_width=640,
+    image_height=480,
+    camera_frame="overhead_camera_optical",
+    robot_base_frame="arm_base",
+    tool_frame="arm_tool0",
+    workspace_frame="table_workspace",
+    approve=False,
+)
+assert not pending_3d.usable_for_3d_perception
+
+approved_3d = wizard.approve_current("operator-id")
+assert approved_3d.usable_for_3d_perception
+depth_projector = approved_3d.depth_pose_estimator()
+```
+
+The wizard requires at least three non-collinear measured 3D point pairs,
+matching image dimensions and explicit camera/base frame names. Rotation,
+translation, RMS, RMS threshold, frame names and calibration version are
+stored in the immutable version snapshot. Approval creates a new version;
+the prior artifact remains available. `depth_pose_estimator()` refuses
+unapproved or version-mismatched artifacts and supplies the explicitly
+calibrated transform to RGB-D projection. Tool/workspace frame names are
+recorded as metadata; this camera-to-base fit does not estimate a separate
+camera-to-tool transform.
+
+
+
 ## Perception path
 
 `PerceptionService` composes a camera source, detector, tracker,
@@ -201,9 +260,9 @@ hard stop rather than reusing a cached scene.
 ## RGB-D pose projection
 
 For an aligned depth map, `DepthPoseEstimator` back-projects a pixel with
-camera intrinsics. A separately calibrated camera-to-robot rigid transform
-may be supplied, and the output covariance is propagated from pixel/depth
-measurement uncertainty.
+camera intrinsics. Supply the estimator from an approved versioned 3D
+calibration using `calibration.depth_pose_estimator()`; the output covariance
+is propagated from pixel/depth measurement uncertainty.
 
 ```python
 from rg_perception.estimation import DepthPoseEstimator
@@ -219,7 +278,8 @@ print(estimate.position, estimate.cov_diag)
 
 A tabletop homography is not used as a substitute for missing depth or a
 general 3D transform. Missing/invalid depth, out-of-frame pixels, malformed
-calibration and non-rigid transforms are rejected.
+calibration and non-rigid transforms are rejected. Distortion coefficients
+are applied through calibrated lens undistortion when present.
 
 ## Observation persistence
 
