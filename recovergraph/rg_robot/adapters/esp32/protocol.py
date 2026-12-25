@@ -320,6 +320,21 @@ def ack(env: Envelope, status: str = "accepted",
         command_id=env.command_id, timestamp=time.time(), payload=payload)
 
 
+def fault(state: DeviceProtocolState, reason: str,
+          sequence: int) -> Envelope:
+    """Device fault event, separate from a command acknowledgement."""
+    return Envelope(
+        version=PROTOCOL_VERSION, type=FAULT,
+        device_id=state.device_id, boot_id=state.boot_id,
+        sequence=sequence, command_id=None, timestamp=time.time(),
+        payload={
+            "reason": str(reason),
+            "fault_active": bool(state.fault_active),
+            "emergency_stop": bool(state.emergency_stop),
+        },
+    )
+
+
 def telemetry(state: DeviceProtocolState, positions: list,
               sequence: int, extras: dict | None = None,
               commanded: bool = True) -> Envelope:
