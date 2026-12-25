@@ -1,0 +1,89 @@
+import { NextResponse } from "next/server";
+import { currentUser, unauthorized } from "@/lib/session";
+import { rateLimit, RULES } from "@/lib/rate-limit";
+
+type Context = { params: Promise<{ path: string[] }> };
+
+async function proxy(req: Request, context: Context) {
+  const user = await currentUser(req);
+  if (!user) return unauthorized();
+
+  const method = req.method.toUpperCase();
+  if (!["GET", "POST", "DELETE"].includes(method)) {
+    return NextResponse.json({ error: "Method not supported." }, { status: 405 });
+  }
+
+  const limit = rateLimit(
+    `robot-studio:${user.id}:${method}`,
+    RULES.read,
+  );
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "Robot Studio request rate exceeded." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterS) } },
+    );
+  }
+
+  const baseUrl = process.env.ROBOT_STUDIO_RUNTIME_URL ?? "http://127.0.0.1:8765";
+  const gatewayToken = process.env.ROBOT_STUDIO_GATEWAY_TOKEN;
+  if (!gatewayToken || gatewayToken.length < 32) {
+    return NextResponse.json(
+      { error: "Local Robot Studio gateway is not configured on this application host." },
+      { status: 503 },
+    );
+  }
+
+  const { path: segments } = await context.params;
+  if (!segments.length || segments[0] !== "robots"
+      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    return NextResponse.json({ error: "Unknown Robot Studio endpoint." }, { status: 404 });
+  }
+
+  let target: URL;
+  try {
+    target = new URL(`/api/v1/${segments.map(encodeURIComponent).join("/")}${new URL(req.url).search}`, baseUrl);
+    if (!["http:", "https:"].includes(target.protocol)) {
+      throw new Error("Unsupported gateway protocol");
+    }
+  } catch {
+    return NextResponse.json({ error: "Invalid local runtime URL configuration." }, { status: 500 });
+  }
+
+  const headers = new Headers({
+    Accept: "application/json",
+    "X-RG-Gateway-Token": gatewayToken,
+    "X-RG-Operator-ID": user.id,
+  });
+  let body: ArrayBuffer | undefined;
+  if (method !== "GET") {
+    body = await req.arrayBuffer();
+    headers.set("Content-Type", req.headers.get("content-type") ?? "application/json");
+  }
+
+  try {
+    const upstream = await fetch(target, {
+      method,
+      headers,
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(12_000),
+    });
+    const responseBody = await upstream.text();
+    return new NextResponse(responseBody, {
+      status: upstream.status,
+      headers: {
+        "Content-Type": upstream.headers.get("content-type") ?? "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return NextResponse.json(
+      { error: "The local robot runtime cannot be reached. Check that the loopback gateway is running." },
+      { status: 503 },
+    );
+  }
+}
+
+export const GET = proxy;
+export const POST = proxy;
+export const DELETE = proxy;
