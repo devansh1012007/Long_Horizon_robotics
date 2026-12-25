@@ -1,0 +1,460 @@
+"""Authenticated FastAPI surface for the Robot Studio local gateway.
+
+Only the same-host Next.js gateway should call this service. Bind uvicorn to
+127.0.0.1 and require a shared server-side secret. The browser never receives
+that secret and never talks directly to actuator adapters.
+"""
+from __future__ import annotations
+
+import base64
+import hmac
+import math
+import os
+import time
+import uuid
+from typing import Callable
+
+import numpy as np
+from fastapi import FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from rg_motion.validation import validate_trajectory
+from rg_perception.calibration import CalibrationError, CalibrationWizard
+from rg_perception.observations import ObservationStoreError
+from rg_robot.kinematics.kinematics import Kinematics
+from rg_robot.kinematics.urdf import UrdfError, load_chain
+from rg_robot.trajectory.joint_trajectory import JointTrajectory
+from rg_runtime.local.runtime import (
+    RuntimeInterlockError,
+    RuntimeStateError,
+)
+from rg_runtime.safety.articulated_supervisor import SceneSnapshot
+from rg_runtime.sessions.lease import LeaseError
+
+from .registry import RobotStudioHandle, RobotStudioRegistry, StudioRegistryError
+
+
+class LeaseRequest(BaseModel):
+    mode: str = Field(default="manual", pattern="^manual$")
+    ttl_s: float = Field(default=15.0, ge=3.0, le=30.0)
+
+
+class LeaseHeartbeat(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+    ttl_s: float = Field(default=15.0, ge=3.0, le=30.0)
+
+
+class LeaseRelease(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+
+
+class ArmRequest(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+    explicit_confirmation: bool
+
+
+class JogStepRequest(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+    joint: str = Field(min_length=1, max_length=128)
+    direction: int = Field(ge=-1, le=1)
+    speed_rad_s: float = Field(default=0.12, gt=0.0, le=0.25)
+    duration_s: float = Field(default=0.12, gt=0.0, le=0.15)
+
+
+class StopRequest(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+
+
+class PlanarCalibrationRequest(BaseModel):
+    image_points: list[list[float]] = Field(min_length=4, max_length=100)
+    world_points: list[list[float]] = Field(min_length=4, max_length=100)
+    image_width: int = Field(gt=0, le=16384)
+    image_height: int = Field(gt=0, le=16384)
+    table_z: float = Field(default=0.0, ge=-10.0, le=10.0)
+
+
+class AppState:
+    def __init__(self, registry: RobotStudioRegistry, token: str):
+        self.registry = registry
+        self.token = token
+
+
+def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = None) -> FastAPI:
+    token = gateway_token or os.getenv("ROBOT_STUDIO_GATEWAY_TOKEN")
+    if not token or len(token) < 32:
+        raise ValueError(
+            "ROBOT_STUDIO_GATEWAY_TOKEN must contain at least 32 characters")
+
+    app = FastAPI(
+        title="RecoverGraph Robot Studio Local Gateway",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+    )
+    app.state.robot_studio = AppState(registry, token)
+
+    async def operator_id(
+        request: Request,
+        gateway_token: str | None = Header(default=None, alias="X-RG-Gateway-Token"),
+        operator: str | None = Header(default=None, alias="X-RG-Operator-ID"),
+    ) -> str:
+        if gateway_token is None or not hmac.compare_digest(
+                gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        if not operator or len(operator) > 128:
+            raise HTTPException(status_code=401, detail="authenticated operator identity required")
+        return operator
+
+    def handle_for(robot_id: str) -> RobotStudioHandle:
+        try:
+            return registry.get(robot_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    def require_lease(handle: RobotStudioHandle, user_id: str, session_id: str):
+        lease = handle.active_lease()
+        if lease is None:
+            raise HTTPException(status_code=423, detail="robot has no active control lease")
+        if lease.user_id != user_id or lease.session_id != session_id or lease.mode != "manual":
+            raise HTTPException(status_code=403, detail="control lease does not belong to this operator session")
+        return lease
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "robot-studio-local", "robots": len(registry)}
+
+    @app.get("/api/v1/robots")
+    async def list_robots(_operator: str = Header(alias="X-RG-Operator-ID"),
+                          gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        # Reuse the same constant-time gateway validation used by control APIs.
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        return {"robots": registry.list()}
+
+    @app.get("/api/v1/robots/{robot_id}")
+    async def get_robot(robot_id: str, _operator: str = None,
+                        user_id: str = None):
+        handle = handle_for(robot_id)
+        return handle.detail()
+
+    @app.post("/api/v1/robots/{robot_id}/connect")
+    async def connect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
+                            gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        with handle.lock:
+            if handle.runtime.state_machine.state.value != "disconnected":
+                return handle.detail()
+            try:
+                handle.runtime.connect()
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return handle.detail()
+
+    @app.post("/api/v1/robots/{robot_id}/disconnect")
+    async def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
+                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        with handle.lock:
+            lease = handle.active_lease()
+            if lease is not None:
+                try:
+                    if handle.runtime.state_machine.state.value not in ("faulted", "emergency_stopped"):
+                        handle.runtime.stop()
+                except Exception:
+                    pass
+                handle.lease_manager.release(lease)
+            handle.armed_session_id = None
+            handle.runtime.disconnect()
+            return handle.detail()
+
+    @app.post("/api/v1/robots/{robot_id}/control-lease")
+    async def acquire_lease(robot_id: str, payload: LeaseRequest,
+                            operator: str = Header(alias="X-RG-Operator-ID"),
+                            gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        if not handle.runtime.diagnostics().get("connected"):
+            raise HTTPException(status_code=409, detail="connect the local robot before requesting control")
+        try:
+            lease = handle.lease_manager.acquire(
+                robot_id, operator, mode=payload.mode, ttl_s=payload.ttl_s)
+        except LeaseError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        return {"lease": lease.to_dict()}
+
+    @app.post("/api/v1/robots/{robot_id}/control-lease/heartbeat")
+    async def heartbeat_lease(robot_id: str, payload: LeaseHeartbeat,
+                              operator: str = Header(alias="X-RG-Operator-ID"),
+                              gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        lease = require_lease(handle, operator, payload.session_id)
+        try:
+            handle.lease_manager.renew(lease, ttl_s=payload.ttl_s)
+        except LeaseError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        return {"lease": lease.to_dict()}
+
+    @app.delete("/api/v1/robots/{robot_id}/control-lease")
+    async def release_lease(robot_id: str, payload: LeaseRelease,
+                            operator: str = Header(alias="X-RG-Operator-ID"),
+                            gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        lease = require_lease(handle, operator, payload.session_id)
+        with handle.lock:
+            try:
+                handle.runtime.stop()
+            except Exception:
+                pass
+            handle.runtime.disarm()
+            handle.armed_session_id = None
+            handle.lease_manager.release(lease)
+        return {"released": True, "robot_id": robot_id}
+
+    @app.post("/api/v1/robots/{robot_id}/arm")
+    async def arm_robot(robot_id: str, payload: ArmRequest,
+                        operator: str = Header(alias="X-RG-Operator-ID"),
+                        gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        require_lease(handle, operator, payload.session_id)
+        if payload.explicit_confirmation is not True:
+            raise HTTPException(status_code=400, detail="explicit arming confirmation is required")
+        with handle.lock:
+            try:
+                handle.runtime.arm(operator, explicit_confirmation=True)
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            handle.armed_session_id = payload.session_id
+        return {"armed": True, "robot_id": robot_id, "state": handle.runtime.state_machine.state.value}
+
+    @app.post("/api/v1/robots/{robot_id}/jog-step")
+    async def jog_step(robot_id: str, payload: JogStepRequest,
+                       operator: str = Header(alias="X-RG-Operator-ID"),
+                       gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        require_lease(handle, operator, payload.session_id)
+        runtime = handle.runtime
+        with handle.lock:
+            if handle.armed_session_id != payload.session_id:
+                raise HTTPException(status_code=423, detail="explicitly arm the robot before jogging")
+            try:
+                runtime._require_connected()
+                runtime._require_fresh_telemetry()
+                capabilities = runtime.adapter.get_capabilities()
+                capabilities.require("joint_control")
+                if runtime.environment == "hardware" and not capabilities.joint_feedback:
+                    raise RuntimeInterlockError(
+                        "hardware jog is disabled because this device does not report measured joint feedback")
+                telemetry = runtime.adapter.get_telemetry()
+                if telemetry is None:
+                    raise RuntimeInterlockError("no current joint telemetry is available")
+                readings = {joint.name: joint for joint in telemetry.state.joints}
+                if payload.joint not in runtime.profile.joint_order:
+                    raise RuntimeInterlockError("joint is not in the selected robot profile")
+                current = []
+                for name in runtime.profile.joint_order:
+                    reading = readings.get(name)
+                    value = (reading.measured if capabilities.joint_feedback
+                             else (reading.measured if reading and reading.measured is not None
+                                   else reading.commanded if reading else None))
+                    if value is None or not math.isfinite(float(value)):
+                        raise RuntimeInterlockError(f"no usable joint value for {name}")
+                    current.append(float(value))
+                index = runtime.profile.joint_order.index(payload.joint)
+                delta = payload.direction * payload.speed_rad_s * payload.duration_s
+                target = list(current)
+                target[index] += delta
+                limits = runtime.profile.actuator(payload.joint)
+                if limits is None or not limits.contains(target[index]):
+                    raise RuntimeInterlockError("jog step would exceed the configured joint position limit")
+
+                scene = None
+                if runtime.environment == "hardware" and runtime.profile.safety.require_camera:
+                    if handle.perception is None:
+                        raise RuntimeInterlockError("profile requires a configured camera/perception service")
+                    observation = handle.perception.observe()
+                    if not observation.usable_for_motion_review:
+                        raise RuntimeInterlockError(
+                            f"camera/perception gate rejected jog: {observation.reason or observation.persistence_error}")
+                    scene_dict = observation.to_safety_scene()
+                    objects = []
+                    for detection in observation.detections:
+                        radius = max(detection.dimensions) * 0.5 if detection.dimensions else 0.0
+                        objects.append((detection.object_id, detection.position, radius))
+                    scene = SceneSnapshot(
+                        objects=objects,
+                        last_observation=float(scene_dict["timestamp"]),
+                        calibration_version=int(scene_dict["calibration_version"]),
+                    )
+
+                if runtime.state_machine.state.value == "idle":
+                    runtime.arm(operator, explicit_confirmation=True)
+                trajectory = JointTrajectory(
+                    runtime.profile.joint_order,
+                    [0.0, payload.duration_s],
+                    [current, target],
+                )
+                result = runtime.execute_joint_trajectory(
+                    trajectory, operator_id=operator, scene=scene)
+                handle.last_safety_verdict = result.safety_verdict
+                return {
+                    "accepted": True,
+                    "execution_id": result.execution_id,
+                    "environment": result.environment,
+                    "joint": payload.joint,
+                    "target_rad": target[index],
+                    "duration_s": payload.duration_s,
+                    "safety_verdict": result.safety_verdict,
+                }
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/robots/{robot_id}/stop")
+    async def stop_robot(robot_id: str, payload: StopRequest,
+                         operator: str = Header(alias="X-RG-Operator-ID"),
+                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        require_lease(handle, operator, payload.session_id)
+        with handle.lock:
+            try:
+                handle.runtime.stop()
+                handle.runtime.disarm()
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            handle.armed_session_id = None
+        return {"stopped": True, "physical_estop": "hardware_only"}
+
+    @app.get("/api/v1/robots/{robot_id}/camera")
+    async def camera_snapshot(robot_id: str,
+                              operator: str = Header(alias="X-RG-Operator-ID"),
+                              gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        if handle.perception is None:
+            return {
+                "available": False, "frozen": True,
+                "reason": "no_camera_perception_service_registered",
+                "camera_health": None, "frame": None, "image_data_url": None,
+            }
+        observation = handle.perception.observe()
+        image_data_url = None
+        if observation.observation_record_id and handle.perception.observation_store:
+            try:
+                archived = handle.perception.observation_store.load(
+                    handle.camera_id or observation.frame["camera_id"],
+                    observation.observation_record_id,
+                )
+                import cv2
+                bgr = cv2.cvtColor(archived["image"], cv2.COLOR_RGB2BGR)
+                ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                if ok:
+                    image_data_url = "data:image/jpeg;base64," + base64.b64encode(
+                        encoded.tobytes()).decode("ascii")
+            except (ImportError, ObservationStoreError, KeyError, ValueError):
+                image_data_url = None
+        return {
+            "available": bool(observation.camera_available and observation.accepted_frame),
+            "frozen": not observation.accepted_frame,
+            "reason": observation.reason or observation.persistence_error,
+            "camera_health": observation.camera_health,
+            "frame": observation.frame,
+            "image_data_url": image_data_url,
+            "objects": [d.to_dict() for d in observation.detections],
+        }
+
+    @app.get("/api/v1/robots/{robot_id}/calibration")
+    async def calibration_status(robot_id: str,
+                                 operator: str = Header(alias="X-RG-Operator-ID"),
+                                 gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        if handle.calibration_store is None or handle.camera_id is None:
+            return {"available": False, "reason": "calibration_store_not_configured"}
+        try:
+            artifact = handle.calibration_store.load_current(handle.camera_id)
+            return {
+                "available": True,
+                "camera_id": artifact.camera_id,
+                "version": artifact.version,
+                "approved": artifact.approved,
+                "approved_by": artifact.approved_by,
+                "created_at": artifact.created_at,
+                "image_width": artifact.image_width,
+                "image_height": artifact.image_height,
+                "usable_for_planar_perception": artifact.usable_for_planar_perception,
+                "usable_for_3d_perception": artifact.usable_for_3d_perception,
+                "homography_rms_m": artifact.homography.rms_m if artifact.homography else None,
+                "extrinsics_rms_m": artifact.extrinsics_rms_m,
+                "versions": handle.calibration_store.versions(handle.camera_id),
+            }
+        except CalibrationError as exc:
+            return {"available": False, "reason": str(exc), "versions": handle.calibration_store.versions(handle.camera_id)}
+
+    @app.post("/api/v1/robots/{robot_id}/calibration/fit-planar")
+    async def fit_planar_calibration(robot_id: str, payload: PlanarCalibrationRequest,
+                                     operator: str = Header(alias="X-RG-Operator-ID"),
+                                     gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        if handle.calibration_store is None or handle.camera_id is None:
+            raise HTTPException(status_code=409, detail="calibration store is not configured")
+        try:
+            wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
+            artifact = wizard.fit_tabletop(
+                payload.image_points, payload.world_points,
+                image_width=payload.image_width,
+                image_height=payload.image_height,
+                table_z=payload.table_z,
+                approve=False,
+            )
+            return {
+                "available": True, "approved": False,
+                "version": artifact.version,
+                "rms_m": artifact.homography.rms_m,
+                "max_rms_m": artifact.max_reprojection_rms_m,
+                "message": "Calibration saved pending explicit operator approval.",
+            }
+        except (CalibrationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/v1/robots/{robot_id}/calibration/approve")
+    async def approve_calibration(robot_id: str,
+                                  operator: str = Header(alias="X-RG-Operator-ID"),
+                                  gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id)
+        if handle.calibration_store is None or handle.camera_id is None:
+            raise HTTPException(status_code=409, detail="calibration store is not configured")
+        try:
+            wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
+            artifact = wizard.approve_current(operator)
+            return {
+                "available": True, "approved": True,
+                "version": artifact.version,
+                "approved_by": artifact.approved_by,
+                "rms_m": artifact.homography.rms_m if artifact.homography else artifact.extrinsics_rms_m,
+            }
+        except (CalibrationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return app
