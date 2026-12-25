@@ -79,9 +79,10 @@ class QueueCamera(CameraSource):
         self.capture_calls += 1
         if not self.opened or not self.frames:
             return None
-        frame = self.frames.pop(0)
-        frame.calibration_version = calibration_version
-        return frame
+        # A real camera source tags the requested calibration version.
+        # Preserve the queued value in tests so a stale/mismatched source can
+        # deliberately exercise the service's fail-closed version gate.
+        return self.frames.pop(0)
 
     def health(self):
         return {
