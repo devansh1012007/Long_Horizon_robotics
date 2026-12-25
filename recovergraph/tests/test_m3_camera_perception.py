@@ -14,6 +14,7 @@ from rg_perception.calibration import (
     fit_homography,
 )
 from rg_perception.calibration.intrinsics import CameraIntrinsics
+from rg_perception.calibration.extrinsics import solve_camera_to_robot
 from rg_perception.calibration.workflow import CalibrationArtifact
 from rg_perception.cameras.camera_source import (
     CameraFrame,
@@ -256,6 +257,123 @@ class TestCalibrationWorkflow:
                 image_width=4, image_height=4)
         with pytest.raises(CalibrationError, match="camera_id"):
             CalibrationWizard("../unsafe", CalibrationStore(tmp_path))
+
+
+class TestCalibrated3DExtrinsics:
+    @staticmethod
+    def _correspondences():
+        camera_points = np.asarray([
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.1],
+            [0.1, 0.1, 0.1],
+            [0.2, -0.1, 0.05],
+        ])
+        rotation = np.asarray([
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ])
+        translation = np.asarray([0.2, -0.1, 0.3])
+        robot_points = (rotation @ camera_points.T).T + translation
+        return camera_points, robot_points, rotation, translation
+
+    def test_kabsch_rejects_degenerate_correspondences_and_rms_gate(self):
+        with pytest.raises(CalibrationError, match="non-collinear"):
+            solve_camera_to_robot(
+                [[0, 0, 0], [1, 0, 0], [2, 0, 0]],
+                [[0, 0, 0], [1, 0, 0], [2, 0, 0]])
+        with pytest.raises(CalibrationError, match="finite"):
+            solve_camera_to_robot(
+                [[0, 0, 0], [1, 0, 0], [0, 1, np.nan]],
+                [[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+        camera_points, robot_points, _, _ = self._correspondences()
+        noisy = robot_points.copy()
+        noisy[-1, 2] += 0.01
+        with pytest.raises(CalibrationError, match="exceeds gate"):
+            solve_camera_to_robot(
+                camera_points, noisy, max_rms_m=1e-5)
+
+    def test_versioned_calibration_persists_and_approves_3d_transform(self, tmp_path):
+        store = CalibrationStore(tmp_path / "calibration")
+        intrinsics = CameraIntrinsics(
+            width=640, height=480,
+            fx=500.0, fy=500.0, cx=320.0, cy=240.0,
+            calibration_version=1)
+        store.save(CalibrationArtifact(
+            camera_id="cam", version=1, created_at=100.0,
+            image_width=640, image_height=480,
+            approved=False, approved_by=None,
+            intrinsics=intrinsics,
+        ))
+        wizard = CalibrationWizard("cam", store)
+        camera_points, robot_points, expected_rotation, expected_translation = (
+            self._correspondences())
+
+        pending = wizard.fit_camera_to_robot(
+            camera_points,
+            robot_points,
+            image_width=640,
+            image_height=480,
+            camera_frame="overhead_camera_optical",
+            robot_base_frame="arm_base",
+            tool_frame="arm_tool0",
+            workspace_frame="table_workspace",
+        )
+        assert pending.version == 2
+        assert not pending.approved
+        assert not pending.usable_for_3d_perception
+        assert pending.extrinsics_rms_m == pytest.approx(0.0, abs=1e-10)
+        assert np.allclose(
+            pending.rotation_camera_to_robot, expected_rotation, atol=1e-8)
+        assert np.allclose(
+            pending.translation_camera_to_robot, expected_translation, atol=1e-8)
+        with pytest.raises(CalibrationError, match="approved intrinsics"):
+            pending.depth_pose_estimator()
+
+        approved = wizard.approve_current("operator-42")
+        assert approved.version == 3
+        assert approved.usable_for_3d_perception
+        assert approved.camera_frame == "overhead_camera_optical"
+        assert approved.robot_base_frame == "arm_base"
+        assert approved.tool_frame == "arm_tool0"
+        assert approved.workspace_frame == "table_workspace"
+
+        loaded = store.load_current("cam")
+        assert loaded.version == 3
+        assert loaded.usable_for_3d_perception
+        assert np.allclose(
+            loaded.rotation_camera_to_robot, expected_rotation, atol=1e-8)
+        assert np.allclose(
+            loaded.translation_camera_to_robot, expected_translation, atol=1e-8)
+        estimate = loaded.depth_pose_estimator().project_pixel(
+            320, 240, 1.0)
+        assert estimate.position == pytest.approx((0.2, -0.1, 1.3))
+
+    def test_3d_extrinsics_require_intrinsics_resolution_and_frame_names(self, tmp_path):
+        store = CalibrationStore(tmp_path / "calibration")
+        store.save(CalibrationArtifact(
+            camera_id="cam", version=1, created_at=100.0,
+            image_width=640, image_height=480,
+            approved=False, approved_by=None,
+            intrinsics=CameraIntrinsics(
+                width=640, height=480,
+                fx=500.0, fy=500.0, cx=320.0, cy=240.0,
+                calibration_version=1),
+        ))
+        wizard = CalibrationWizard("cam", store)
+        camera_points, robot_points, _, _ = self._correspondences()
+        with pytest.raises(CalibrationError, match="resolution"):
+            wizard.fit_camera_to_robot(
+                camera_points, robot_points,
+                image_width=320, image_height=240,
+                camera_frame="camera", robot_base_frame="base")
+        with pytest.raises(CalibrationError, match="camera_frame"):
+            wizard.fit_camera_to_robot(
+                camera_points, robot_points,
+                image_width=640, image_height=480,
+                camera_frame="", robot_base_frame="base")
 
 
 class TestObservationPersistence:
