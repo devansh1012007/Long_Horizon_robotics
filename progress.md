@@ -39,10 +39,13 @@ Key phase findings:
 
 ### Verification
 
-- [ ] Local full repository test suite — blocked: GitHub hostname resolution is unavailable in this execution environment, so the repository could not be cloned.
-- [ ] MuJoCo integration tests — added; CI result pending.
-- [ ] Existing research-result archive unchanged by design (new package is isolated from rgsim.backends and the episode runner).
-- [ ] GitHub Actions CI green on the PR — pending.
+- [ ] Local full repository test suite — not run here: GitHub hostname resolution is unavailable in this execution environment, so the repository could not be cloned.
+- [x] Engine service suite — passed in GitHub Actions (10 tests).
+- [x] RecoverGraph suite — passed in GitHub Actions with MuJoCo installed, including the new articulated-model integration tests.
+- [x] Dashboard build — passed in GitHub Actions.
+- [x] Engine image build, dashboard image build and GHCR Compose configuration validation — passed on implementation commit a5ab351d480e5f0d832a17a5aa2d0215c1411c21 (workflow 51747153373).
+- [ ] Exact current PR head f644a7b58a7667ecbc581c1dee9ee8cd1b5d56be — Python and dashboard checks passed; the container job is rerunning after the final documentation-only commit.
+- [x] Existing research-result archive is unchanged by this branch; no files under experiments/results were modified.
 
 ### Known limitations
 
