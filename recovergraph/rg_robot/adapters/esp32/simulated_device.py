@@ -253,7 +253,7 @@ class SimulatedEsp32Device:
             sequence=env.sequence,
             command_id=env.command_id,
             timestamp=time.time(),
-            payload={"capabilities": manifest, "boot_id": self.state.boot_id},
+            payload={"capabilities": manifest},
         )
 
     def _send_telemetry(self) -> None:
