@@ -172,6 +172,12 @@ class PerceptionService:
                     True, "camera_calibration_not_approved",
                     camera_health=camera_health)
             expected_version = self.calibration.version
+            detector_version = _detector_calibration_version(self.detector)
+            if (detector_version is not None
+                    and detector_version != expected_version):
+                return self._rejected(
+                    True, "detector_calibration_version_mismatch",
+                    camera_health=camera_health)
 
         try:
             frame = self.camera.capture(
@@ -320,3 +326,19 @@ def _validate_detection(detection: Detection) -> None:
         raise ValueError("detection confidence must be in [0, 1]")
     if not math.isfinite(float(detection.last_seen)):
         raise ValueError("detection last_seen must be finite")
+
+
+
+def _detector_calibration_version(detector) -> int | None:
+    """Read an optional calibration binding from a calibrated detector."""
+    direct = getattr(detector, "calibration_version", None)
+    if direct is not None:
+        return int(direct)
+    extrinsics = getattr(detector, "extrinsics", None)
+    if extrinsics is None:
+        return None
+    version = getattr(extrinsics, "calibration_version", None)
+    if version is None:
+        homography = getattr(extrinsics, "homography", None)
+        version = getattr(homography, "calibration_version", None)
+    return None if version is None else int(version)
