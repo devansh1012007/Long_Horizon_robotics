@@ -207,6 +207,7 @@ class DeviceProtocolState:
     boot_id: str = ""
     fault_active: bool = False
     emergency_stop: bool = False
+    local_reset_authorized: bool = False
     last_sequence: int = 0
 
 
