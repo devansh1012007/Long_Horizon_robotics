@@ -14,15 +14,12 @@ import time
 import uuid
 from typing import Callable
 
-import numpy as np
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from rg_motion.validation import validate_trajectory
 from rg_perception.calibration import CalibrationError, CalibrationWizard
 from rg_perception.observations import ObservationStoreError
-from rg_robot.kinematics.kinematics import Kinematics
-from rg_robot.kinematics.urdf import UrdfError, load_chain
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime.local.runtime import (
     RuntimeInterlockError,
@@ -31,7 +28,7 @@ from rg_runtime.local.runtime import (
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
 from rg_runtime.sessions.lease import LeaseError
 
-from .registry import RobotStudioHandle, RobotStudioRegistry, StudioRegistryError
+from .registry import RobotStudioHandle, RobotStudioRegistry
 
 
 class LeaseRequest(BaseModel):
@@ -92,6 +89,19 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         redoc_url=None,
     )
     app.state.robot_studio = AppState(registry, token)
+
+    @app.middleware("http")
+    async def require_trusted_application_gateway(request: Request, call_next):
+        if request.url.path.startswith("/api/v1/"):
+            supplied = request.headers.get("X-RG-Gateway-Token", "")
+            operator = request.headers.get("X-RG-Operator-ID", "")
+            if (not hmac.compare_digest(supplied, app.state.robot_studio.token)
+                    or not operator or len(operator) > 128):
+                return JSONResponse(
+                    {"detail": "authenticated application gateway required"},
+                    status_code=401,
+                )
+        return await call_next(request)
 
     async def operator_id(
         request: Request,
