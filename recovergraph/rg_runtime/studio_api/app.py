@@ -59,7 +59,7 @@ class JogStepRequest(BaseModel):
 
 
 class StopRequest(BaseModel):
-    session_id: str = Field(min_length=8, max_length=128)
+    session_id: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class PlanarCalibrationRequest(BaseModel):
@@ -255,6 +255,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id)
         require_lease(handle, operator, payload.session_id)
+        if payload.direction not in (-1, 1):
+            raise HTTPException(status_code=422, detail="direction must be -1 or +1")
         runtime = handle.runtime
         with handle.lock:
             if handle.armed_session_id != payload.session_id:
@@ -340,15 +342,26 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id)
-        require_lease(handle, operator, payload.session_id)
         with handle.lock:
+            try:
+                state = handle.runtime.adapter.get_robot_state()
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=f"robot state unavailable: {type(exc).__name__}") from exc
+            if state.emergency_stop:
+                # The physical circuit is already in control. Do not attempt a
+                # software reset or report that the browser cleared the stop.
+                return {
+                    "stopped": False,
+                    "physical_estop": True,
+                    "reason": "physical emergency stop is asserted",
+                }
             try:
                 handle.runtime.stop()
                 handle.runtime.disarm()
             except Exception as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             handle.armed_session_id = None
-        return {"stopped": True, "physical_estop": "hardware_only"}
+        return {"stopped": True, "physical_estop": False}
 
     @app.get("/api/v1/robots/{robot_id}/camera")
     async def camera_snapshot(robot_id: str,
