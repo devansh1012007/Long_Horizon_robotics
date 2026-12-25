@@ -209,6 +209,8 @@ class PerceptionService:
                 True, reason, frame=frame.to_dict(),
                 camera_health=self.camera.health())
 
+        stage = "detection"
+        record: ObservationRecord | None = None
         try:
             detections = self.detector.detect(frame)
             if detections is None:
@@ -220,11 +222,12 @@ class PerceptionService:
             # Stage updates against a private tracker snapshot. A detector,
             # estimator or persistence failure must not partially mutate the
             # live belief state.
+            stage = "tracking"
             staged_tracker = deepcopy(self.tracker)
             tracks = staged_tracker.update(detections, frame.timestamp)
             estimates = self.pose_estimator.estimate_all(tracks, now=instant)
-            record: ObservationRecord | None = None
             if self.observation_store is not None:
+                stage = "persistence"
                 record = self.observation_store.save(
                     frame,
                     detections=detections,
@@ -234,9 +237,7 @@ class PerceptionService:
         except Exception as exc:
             self._last_error = f"perception_pipeline_failed:{type(exc).__name__}"
             reason = ("observation_persistence_failed"
-                      if self.observation_store is not None and
-                      "record" in locals() and record is None and
-                      "tracks" in locals() else "perception_pipeline_failed")
+                      if stage == "persistence" else "perception_pipeline_failed")
             return self._rejected(
                 True, reason, frame=frame.to_dict(),
                 persistence_error=type(exc).__name__
