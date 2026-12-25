@@ -49,7 +49,7 @@ Implemented on `phase/m2-local-esp32-runtime`; PR #13 is open and stacked on PR 
 
 ## Milestone 3 — camera and perception integration
 
-Implemented on `phase/m3-camera-perception`; CI validation and PR review are pending.
+Implemented on `phase/m3-camera-perception`; PR #14 is open and stacked on M2 PR #13.
 
 - [x] Reused USB and ESP32-CAM camera sources rather than duplicating them.
 - [x] Replaced the RTSP stub with an OpenCV/FFmpeg RTSP/RTSPS adapter, configurable dimensions, bounded backend timeout parameters, failure accounting and credential-redacted health.
@@ -70,7 +70,7 @@ Implemented on `phase/m3-camera-perception`; CI validation and PR review are pen
 - [x] Added expiring safety-scene export; only persisted observations within the freshness window are motion-review usable.
 - [x] Added M3 tests for RTSP, calibration approval/gates, planar and 3D extrinsics, RGB-D pipeline use, resolution mismatch, persistence integrity, freshness gates, depth projection and visibility/uncertainty.
 - [x] Added camera/perception setup guide: `recovergraph/docs/robotics/camera-perception.md`.
-- [ ] Full CI on the latest M3 branch head — pending. An earlier M3 CI snapshot passed engine tests, the complete RecoverGraph Python suite and dashboard build; firmware/container checks and subsequent hardening commits are being revalidated.
+- [x] Full CI passed on commit `bc872c6ce3dcff64df70af59ada6dc1cd5910bc1`, workflow `51775582515`: engine/research + RecoverGraph pytest, dashboard build, native protocol/PlatformIO firmware build, and engine/dashboard container builds.
 - [ ] Physical camera calibration and robot-mounted camera validation — not performed.
 - [x] Opened stacked M3 PR #14 against M2 PR #13.
 
