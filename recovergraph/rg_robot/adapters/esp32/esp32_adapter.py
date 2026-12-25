@@ -42,8 +42,17 @@ class Esp32RobotAdapter(RobotAdapter):
     adapter_name = "esp32_servo"
     environment = "hardware"          # §3.1: never silently a simulation
 
-    def __init__(self, transport: Transport, device_id: str = ""):
+    def __init__(
+        self,
+        transport: Transport,
+        device_id: str = "",
+        environment: str = "hardware",
+    ):
+        if environment not in {"hardware", "esp32_protocol_simulation"}:
+            raise ValueError(
+                "environment must be 'hardware' or 'esp32_protocol_simulation'")
         self.transport = transport
+        self.environment = environment
         self._expected_device_id = device_id
         self._profile: RobotProfile | None = None
         self._protocol: P.HostProtocol | None = None
@@ -71,8 +80,9 @@ class Esp32RobotAdapter(RobotAdapter):
         self._protocol.boot_id = boot_id
         self._state = RobotState(
             connected=True,
-            joints=[JointReading(name=j, commanded=0.0)
-                    for j in profile.joint_order],
+            # No initial pose is fabricated: commanded/measured values appear
+            # only after the device supplies a telemetry frame.
+            joints=[],
             timestamp=time.time())
         # Reader/heartbeat threads start only after the handshake so they
         # cannot steal handshake replies from the connecting thread.
@@ -221,7 +231,8 @@ class Esp32RobotAdapter(RobotAdapter):
                     f"{spec.max_position:.3f}]")
         ordered = [positions[j] for j in self._profile.joint_order]
         env = self._protocol.trajectory_segment(
-            ordered, int(max(0.0, duration_s) * 1000.0))
+            ordered, int(max(0.0, duration_s) * 1000.0),
+            command_id=command_id)
         return self._send_and_wait(env)
 
     def execute_joint_trajectory(self, trajectory) -> CommandAck:
@@ -244,15 +255,14 @@ class Esp32RobotAdapter(RobotAdapter):
     def stop(self, mode: StopMode = StopMode.HOLD) -> None:
         assert self._protocol is not None
         try:
-            self.transport.send_line(
-                self._protocol.stop(STOP_MODES[mode]).encode())
+            self._send_and_wait(self._protocol.stop(STOP_MODES[mode]))
         except _LINK_ERRORS as exc:
             raise CommandRejectedError(f"stop failed: {exc}") from exc
 
     def reset_fault(self) -> None:
         assert self._protocol is not None
         try:
-            self.transport.send_line(self._protocol.reset_fault().encode())
+            self._send_and_wait(self._protocol.reset_fault())
         except _LINK_ERRORS as exc:
             raise CommandRejectedError(
                 f"fault reset failed: {exc}") from exc
