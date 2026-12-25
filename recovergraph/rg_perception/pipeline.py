@@ -193,6 +193,9 @@ class PerceptionService:
             required_calibration_version=expected_version,
             expected_camera_id=(
                 self.calibration.camera_id if self.calibration is not None else None),
+            expected_image_size=(
+                (self.calibration.image_width, self.calibration.image_height)
+                if self.calibration is not None else None),
         )
         if reason is not None:
             return self._rejected(
@@ -265,9 +268,13 @@ def _frame_rejection_reason(
     min_quality: float,
     required_calibration_version: int | None,
     expected_camera_id: str | None,
+    expected_image_size: tuple[int, int] | None,
 ) -> str | None:
     if expected_camera_id is not None and frame.camera_id != expected_camera_id:
         return "camera_identity_mismatch"
+    if (expected_image_size is not None
+            and (frame.width, frame.height) != expected_image_size):
+        return "camera_resolution_mismatch"
     if frame.health is not FrameHealth.OK:
         return f"camera_frame_{frame.health.value}"
     if not math.isfinite(float(frame.timestamp)) or frame.timestamp > now + 0.25:
