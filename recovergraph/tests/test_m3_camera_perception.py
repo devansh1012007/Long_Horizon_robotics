@@ -393,11 +393,26 @@ class TestPerceptionService:
         assert tracker.tracks == []
         service.stop()
 
-    def test_stored_scene_expires_before_later_motion_review(self):
+    def test_unarchived_observation_is_preview_only(self):
         camera = QueueCamera([make_frame()])
         service = PerceptionService(
             camera, ConstantDetector(), calibration=make_calibration(),
             tracker=ObjectTracker(confirm_hits=1))
+        service.start()
+        result = service.observe(now=100.1)
+        assert result.accepted_frame
+        assert not result.usable_for_motion_review
+        with pytest.raises(RuntimeError, match="persisted"):
+            result.to_safety_scene(now=100.1)
+        service.stop()
+
+    def test_stored_scene_expires_before_later_motion_review(self, tmp_path):
+        camera = QueueCamera([make_frame()])
+        service = PerceptionService(
+            camera, ConstantDetector(), calibration=make_calibration(),
+            tracker=ObjectTracker(confirm_hits=1),
+            observation_store=CameraObservationStore(
+                tmp_path / "observations"))
         service.start()
         result = service.observe(now=100.1)
         with pytest.raises(RuntimeError, match="stale"):
