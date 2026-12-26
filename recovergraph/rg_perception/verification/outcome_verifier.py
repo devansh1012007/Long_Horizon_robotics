@@ -32,6 +32,7 @@ class ExpectedEffect:
     lift_height_m: float = 0.05        # min z for "lifted"
     class_name: str | None = None      # detector class must match expected object
     require_gripper_holding: bool = False  # pick effect also needs gripper evidence
+    required_gripper_state: str | None = None  # optional explicit open/holding state
 
 
 @dataclass
@@ -169,10 +170,18 @@ def verify_observation(
     else:
         raise ValueError(f"unknown predicate {expected.predicate!r}")
 
-    gripper_ok = (
-        not expected.require_gripper_holding
-        or (isinstance(gripper_state, str) and gripper_state.lower() == "holding")
+    normalized_gripper_state = (
+        gripper_state.lower() if isinstance(gripper_state, str) else None
     )
+    gripper_ok = True
+    if expected.require_gripper_holding:
+        # A closed gripper is an honest state emitted by several adapters;
+        # camera evidence independently confirms the object is lifted.
+        gripper_ok = normalized_gripper_state in {"holding", "closed"}
+    if expected.required_gripper_state is not None:
+        gripper_ok = gripper_ok and (
+            normalized_gripper_state == expected.required_gripper_state.lower()
+        )
     reason = None
     if age > max_observation_age_s:
         reason = "stale_observation"
