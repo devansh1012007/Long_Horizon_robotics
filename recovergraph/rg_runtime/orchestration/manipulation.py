@@ -8,6 +8,7 @@ a second explicit operator approval and a separately supplied trajectory.
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 import uuid
@@ -22,7 +23,7 @@ from rg_core.task_graph import TaskGraph
 from rg_perception.verification import ExpectedEffect, verify_observation
 from rg_robot.interfaces.robot_adapter import GripperCommand
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
-from rg_runtime.execution.ledger import LedgerStage
+from rg_runtime.execution.ledger import HardwareLedgerEntry, LedgerStage
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
 from rg_runtime.local.runtime import RuntimeInterlockError, RuntimeStateError
 
@@ -567,6 +568,59 @@ class ManipulationTaskManager:
             corrupted.extend(subgoal.eff)
         return corrupted
 
+    def _persist_step_approval(
+        self,
+        run: TaskRun,
+        step_id: str,
+        skill: str,
+        trajectory: JointTrajectory,
+        observation_id: str | None,
+        gripper_command: GripperCommand | None,
+    ) -> str:
+        """Durably record the operator-approved step before actuator motion."""
+        path = self.runtime.ledger_path
+        if path is None:
+            raise ManipulationTaskError(
+                "configure a durable per-robot ledger_path before verified manipulation")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise ManipulationTaskError(
+                f"execution ledger is not writable; motion was not started: {exc}") from exc
+
+        execution_id = f"{run.task_id}:{step_id}:{uuid.uuid4().hex}"
+        start = len(self.runtime.ledger.entries)
+        gripper = None
+        if gripper_command is not None:
+            gripper = {
+                "open": gripper_command.open,
+                "width_m": gripper_command.width,
+            }
+        self.runtime.ledger.record(HardwareLedgerEntry(
+            execution_id=execution_id,
+            step_id=step_id,
+            robot_id=self.runtime.profile.robot.id,
+            skill=skill,
+            environment=self.runtime.environment,
+            stage=LedgerStage.PLANNED,
+            planned_target={
+                "joint_names": list(trajectory.joint_names),
+                "point_count": len(trajectory.times),
+                "duration_s": float(trajectory.duration),
+                "gripper": gripper,
+            },
+            observation_id=observation_id,
+        ))
+        try:
+            self.runtime.persist_ledger_entries(start)
+        except OSError as exc:
+            raise ManipulationTaskError(
+                f"could not durably record step approval; motion was not started: {exc}") from exc
+        return execution_id
+
     def _record_verification(
         self, execution_id: str, step_id: str, skill: str,
         observation_id: str | None, verification: dict,
@@ -671,6 +725,9 @@ class ManipulationTaskManager:
                 return self._snapshot(run)
             if motion_guard is not None:
                 motion_guard()
+            approval_record_id = self._persist_step_approval(
+                run, step_id, skill_label, trajectory,
+                pre.observation_record_id, gripper_command)
             step_state.status = "executing"
             step_state.attempts += 1
             if recovery_action is not None:
@@ -764,6 +821,7 @@ class ManipulationTaskManager:
                 step_state.status = "verified"
                 step_state.last_outcome = {
                     "execution_id": result.execution_id,
+                    "approval_record_id": approval_record_id,
                     "verified": True,
                     "verification": verification_dict,
                     "observation_record_id": post.observation_record_id,
