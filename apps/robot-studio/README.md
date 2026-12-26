@@ -15,9 +15,10 @@ console at `/`, but reuses its authenticated user session.
   viewer, joint telemetry and safety interlocks.
 - Interactive orbit/zoom views of forward-kinematic joint frames and profile
   workspace bounds.
-- Freshness/quality/registered-camera-identity-gated live camera preview. Preview polling does not run
-  detection or write the observation archive; missing or stale frames are
-  explicitly shown as unavailable/frozen; no sample image is substituted.
+- Freshness/quality/registered-camera-identity-gated live camera preview. It
+  can display an uncalibrated camera before initial setup. Preview polling does
+  not run detection or write the observation archive; missing or stale frames
+  are explicitly shown as unavailable/frozen; no sample image is substituted.
 - Planar tabletop calibration wizard: measured pixel/workspace point pairs,
   configured RMS gate, pending immutable artifact and a separate operator-approval
   action. Approval does not silently activate a calibration version; the trusted
@@ -109,10 +110,12 @@ def build_registry():
         commissioning=load_validated_commissioning_record(profile),
         safety_supervisor=build_independent_safety_supervisor(profile),
     )
+    perception = build_configured_perception_service(profile)
+    perception.start()  # opens the trusted host camera for display preview / observation
 
     registry.register(
         runtime,
-        perception=build_configured_perception_service(profile),
+        perception=perception,
         calibration_store=build_calibration_store(),
         camera_id="camera-001",
         authorized_user_ids={"<RecoverGraph User.id>"},
