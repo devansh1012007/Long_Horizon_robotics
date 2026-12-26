@@ -4,6 +4,36 @@ import { rateLimit, RULES } from "@/lib/rate-limit";
 
 type Context = { params: Promise<{ path: string[] }> };
 
+async function readBodyLimited(req: Request, maxBytes: number): Promise<ArrayBuffer> {
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array(0).buffer;
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("request_body_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
+}
+
 async function proxy(req: Request, context: Context) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
@@ -98,7 +128,14 @@ async function proxy(req: Request, context: Context) {
   });
   let body: ArrayBuffer | undefined;
   if (method !== "GET") {
-    body = await req.arrayBuffer();
+    try {
+      body = await readBodyLimited(req, 64 * 1024);
+    } catch {
+      return NextResponse.json(
+        { error: "Robot Studio request body exceeds the 64 KiB limit." },
+        { status: 413 },
+      );
+    }
     headers.set("Content-Type", req.headers.get("content-type") ?? "application/json");
   }
 
