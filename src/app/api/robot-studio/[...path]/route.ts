@@ -33,6 +33,26 @@ async function proxy(req: Request, context: Context) {
     );
   }
 
+  let configuredBase: URL;
+  try {
+    configuredBase = new URL(baseUrl);
+  } catch {
+    return NextResponse.json({ error: "Invalid local runtime URL configuration." }, { status: 500 });
+  }
+  // The local runtime is intentionally a loopback-only service. Do not turn
+  // this authenticated proxy into an arbitrary internal-network HTTP proxy.
+  if (
+    !["http:", "https:"].includes(configuredBase.protocol) ||
+    !["127.0.0.1", "localhost", "::1"].includes(configuredBase.hostname) ||
+    configuredBase.username ||
+    configuredBase.password
+  ) {
+    return NextResponse.json(
+      { error: "Robot Studio runtime URL must point to a loopback address." },
+      { status: 500 },
+    );
+  }
+
   const { path: segments } = await context.params;
   if (!segments.length || segments[0] !== "robots"
       || segments.some((segment) => !segment || segment === "." || segment === "..")) {
@@ -41,7 +61,7 @@ async function proxy(req: Request, context: Context) {
 
   let target: URL;
   try {
-    target = new URL(`/api/v1/${segments.map(encodeURIComponent).join("/")}${new URL(req.url).search}`, baseUrl);
+    target = new URL(`/api/v1/${segments.map(encodeURIComponent).join("/")}${new URL(req.url).search}`, configuredBase);
     if (!["http:", "https:"].includes(target.protocol)) {
       throw new Error("Unsupported gateway protocol");
     }
