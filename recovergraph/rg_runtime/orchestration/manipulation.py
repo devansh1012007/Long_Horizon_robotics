@@ -484,6 +484,8 @@ class ManipulationTaskManager:
             pre, scene = self._capture()
             step_state.status = "executing"
             step_state.attempts += 1
+            if recovery_action is not None:
+                step_state.recovery_attempts += 1
             run.status = "running"
 
             try:
@@ -559,6 +561,9 @@ class ManipulationTaskManager:
                 run.status = (
                     "completed" if all(state.status == "verified"
                                         for state in run.steps.values())
+                    else "recovery_required" if any(
+                        state.status in {"stale", "recovery_required"}
+                        for state in run.steps.values())
                     else "ready"
                 )
                 run.last_failure = None
@@ -616,7 +621,6 @@ class ManipulationTaskManager:
                 "stale_steps": stale_steps,
             }
             if recovery_action is not None:
-                step_state.recovery_attempts += 1
                 record_recovery_failure(
                     run.loop_guard, step_id, diagnosis.argmax, recovery_action)
             return self._snapshot(run)
@@ -652,13 +656,27 @@ class ManipulationTaskManager:
                 "observation_record_id": observation.observation_record_id,
                 "revalidated": True,
             }
+            self._record_verification(
+                f"revalidate-{uuid.uuid4().hex}",
+                step_id,
+                run.plans[step_id].skill,
+                observation.observation_record_id,
+                verification.to_dict(),
+                None,
+                None,
+                [],
+                None if verification.verified else "revalidation_did_not_confirm_effect",
+            )
             if verification.verified and observation.observation_record_id is not None:
                 state.status = "verified"
             else:
                 state.status = "recovery_required"
             run.status = (
                 "completed" if all(s.status == "verified" for s in run.steps.values())
-                else "recovery_required"
+                else "recovery_required" if any(
+                    s.status in {"stale", "recovery_required"}
+                    for s in run.steps.values())
+                else "ready"
             )
             return self._snapshot(run)
 
