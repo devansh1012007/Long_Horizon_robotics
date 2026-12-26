@@ -8,6 +8,7 @@ from rg_robot.interfaces.robot_adapter import (
     RobotState, StopMode, TelemetrySample,
 )
 from rg_robot.profiles.robot_profile import RobotProfile
+from rg_perception.calibration import CalibrationStore
 from rg_runtime.local.runtime import LocalRobotRuntime
 from rg_runtime.studio_api import RobotStudioRegistry, create_app
 from rg_runtime.safety.articulated_supervisor import ArticulatedSafetyVerdict
@@ -343,3 +344,87 @@ class TestRobotRegistryAndLease:
         assert response.status_code == 404
         assert adapter.connected is False
         assert len(registry) == 1
+
+
+class TestCameraAndCalibration:
+    def test_missing_camera_service_is_not_reported_as_live(self):
+        client, _, _ = make_client()
+        response = client.get(
+            "/api/v1/robots/studio-test-arm/camera",
+            headers=headers(),
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["available"] is False
+        assert body["frozen"] is True
+        assert body["image_data_url"] is None
+        assert body["reason"] == "no_camera_perception_service_registered"
+
+    def test_planar_calibration_is_pending_until_separate_approval(self, tmp_path):
+        adapter = FakeAdapter()
+        runtime = LocalRobotRuntime(
+            make_profile(),
+            adapter,
+            safety_supervisor=AcceptingSafetySupervisor(),
+        )
+        store = CalibrationStore(tmp_path / "calibrations")
+        registry = RobotStudioRegistry()
+        registry.register(
+            runtime,
+            calibration_store=store,
+            camera_id="camera-test",
+            authorized_user_ids=["operator-a"],
+        )
+        client = TestClient(create_app(registry, gateway_token=GATEWAY_TOKEN))
+
+        fit = client.post(
+            "/api/v1/robots/studio-test-arm/calibration/fit-planar",
+            headers=headers(),
+            json={
+                "image_points": [[0, 0], [100, 0], [0, 100], [100, 100]],
+                "world_points": [[0, 0], [0.1, 0], [0, 0.1], [0.1, 0.1]],
+                "image_width": 640,
+                "image_height": 480,
+                "table_z": 0.0,
+            },
+        )
+        assert fit.status_code == 200, fit.text
+        assert fit.json()["approved"] is False
+        assert fit.json()["version"] == 1
+        assert fit.json()["rms_m"] <= 0.005
+
+        status = client.get(
+            "/api/v1/robots/studio-test-arm/calibration",
+            headers=headers(),
+        )
+        assert status.status_code == 200
+        assert status.json()["available"] is True
+        assert status.json()["approved"] is False
+        assert status.json()["versions"] == [1]
+
+        approval = client.post(
+            "/api/v1/robots/studio-test-arm/calibration/approve",
+            headers=headers(),
+            json={},
+        )
+        assert approval.status_code == 200, approval.text
+        assert approval.json()["approved"] is True
+        assert approval.json()["version"] == 2
+        assert store.versions("camera-test") == [1, 2]
+
+    def test_calibration_access_is_tenant_scoped(self, tmp_path):
+        adapter = FakeAdapter()
+        runtime = LocalRobotRuntime(make_profile(), adapter)
+        registry = RobotStudioRegistry()
+        registry.register(
+            runtime,
+            calibration_store=CalibrationStore(tmp_path / "calibrations"),
+            camera_id="camera-test",
+            authorized_user_ids=["operator-a"],
+        )
+        client = TestClient(create_app(registry, gateway_token=GATEWAY_TOKEN))
+        response = client.get(
+            "/api/v1/robots/studio-test-arm/calibration",
+            headers=headers("operator-b"),
+        )
+        assert response.status_code == 404
