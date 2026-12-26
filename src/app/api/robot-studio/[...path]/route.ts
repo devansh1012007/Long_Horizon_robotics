@@ -71,7 +71,7 @@ async function proxy(req: Request, context: Context) {
     return NextResponse.json({ error: "Unknown Robot Studio endpoint." }, { status: 404 });
   }
 
-  const jogEndpoint = method === "POST" && segments.at(-1) === "jog-step";
+  const jogEndpoint = method === "POST" && segments[segments.length - 1] === "jog-step";
   const rateKey = jogEndpoint ? "jog" : method === "GET" ? "read" : "mutation";
   const rateRule = method === "GET" || jogEndpoint ? RULES.read : RULES.heavy;
   const limit = rateLimit(
