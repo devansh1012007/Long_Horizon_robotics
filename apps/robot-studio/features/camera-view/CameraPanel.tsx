@@ -48,7 +48,7 @@ export function CameraPanel({ snapshot, loading = false, compact = false }: Prop
         style={{ aspectRatio: frame ? `${frame.width} / ${frame.height}` : compact ? "16 / 9" : "16 / 10" }}
       >
         {snapshot?.image_data_url ? (
-          // The image is a persisted frame from the camera service, not a generated preview.
+          // The image is a freshly captured, validated camera frame, not generated imagery.
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={snapshot.image_data_url}
