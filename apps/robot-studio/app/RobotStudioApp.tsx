@@ -18,6 +18,7 @@ import { RobotViewer } from "../features/robot-viewer/RobotViewer";
 import { CameraPanel } from "../features/camera-view/CameraPanel";
 import { CalibrationWorkspace } from "../features/calibration/CalibrationWorkspace";
 import { ManualControl } from "../features/manual-control/ManualControl";
+import { TasksWorkspace } from "../features/tasks/TasksWorkspace";
 
 type StudioTab =
   | "overview" | "robots" | "control" | "calibration" | "tasks"
@@ -67,7 +68,7 @@ export default function RobotStudioApp() {
     ? selected.lease.session_id
     : null;
 
-  const shouldPreviewCamera = tab === "overview" || tab === "control" || tab === "calibration";
+  const shouldPreviewCamera = tab === "overview" || tab === "control" || tab === "calibration" || tab === "tasks";
 
   useEffect(() => { selectedIdRef.current = selectedRobotId; }, [selectedRobotId]);
   useEffect(() => { sessionIdRef.current = ownLeaseSession; }, [ownLeaseSession]);
@@ -561,7 +562,26 @@ export default function RobotStudioApp() {
                     />
                   </div>
                 )}
-                {tab === "tasks" && <NotReady title="Task builder" description="The visual task graph and recovery-aware execution pipeline are part of the next milestone. No task is fabricated or submitted from this page yet." />}
+                {tab === "tasks" && selected && (
+                  <div className="space-y-4">
+                    <PageIntro
+                      eyebrow="Execution · verified manipulation"
+                      title="Task planning and outcome verification"
+                      description="Register an operator-authored task DAG, execute one safety-checked trajectory at a time, then advance only when a fresh persisted camera observation verifies the declared effect."
+                    />
+                    <TasksWorkspace
+                      robot={selected}
+                      connected={selected.diagnostics.connected}
+                      leaseSession={ownLeaseSession}
+                      calibrationActive={Boolean(calibration?.active_for_runtime)}
+                      cameraAvailable={Boolean(camera?.available && !camera.frozen)}
+                      onAcquireLease={() => void acquireLease()}
+                    />
+                  </div>
+                )}
+                {tab === "tasks" && !selected && (
+                  <NotReady title="Select a robot" description="Choose a registered robot before creating or executing task plans." />
+                )}
                 {tab === "automation" && <NotReady title="Automation" description="Automation will be enabled once task execution, local approval and outcome verification are connected end to end." />}
                 {tab === "executions" && <NotReady title="Execution monitor" description="This workspace will show planned, accepted, driver-acknowledged and measured stages from the local execution ledger. No execution history is attached to this runtime yet." />}
                 {tab === "recovery" && <NotReady title="Recovery history" description="Diagnosis, recovery candidates and operator escalations will appear here once the end-to-end manipulation milestone is implemented." />}
@@ -573,7 +593,7 @@ export default function RobotStudioApp() {
 
           <footer className="border-t border-slate-800 px-4 py-4 text-[10px] text-slate-600 sm:px-6 xl:px-8">
             <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-2">
-              <span>RecoverGraph Robot Studio · platform spec v0.1 · Milestone 4</span>
+              <span>RecoverGraph Robot Studio · platform spec v0.1 · Milestone 5</span>
               <span>Browser → authenticated gateway → local runtime → adapter · never direct-to-motor</span>
             </div>
           </footer>
