@@ -148,7 +148,12 @@ async function proxy(req: Request, context: Context) {
   let body: ArrayBuffer | undefined;
   if (method !== "GET") {
     try {
-      body = await readBodyLimited(req, 64 * 1024);
+      const isTaskPlanSubmission =
+        method === "POST" &&
+        segments.length === 3 &&
+        segments[0] === "robots" &&
+        segments[2] === "tasks";
+      body = await readBodyLimited(req, isTaskPlanSubmission ? 1024 * 1024 : 64 * 1024);
     } catch {
       return NextResponse.json(
         { error: "Robot Studio request body exceeds the 64 KiB limit." },
