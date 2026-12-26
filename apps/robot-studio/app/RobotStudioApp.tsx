@@ -75,11 +75,16 @@ export default function RobotStudioApp() {
   const loadRobots = useCallback(async (quiet = false) => {
     if (!quiet) setRefreshing(true);
     try {
-      const [{ user: current }, data] = await Promise.all([
-        fetch("/api/auth/me", { cache: "no-store" }).then((r) => r.json()),
-        robotStudioApi.robots(),
-      ]);
-      setUser(current ?? null);
+      const sessionResponse = await fetch("/api/auth/me", { cache: "no-store" });
+      const sessionData = await sessionResponse.json().catch(() => ({}));
+      const current = sessionData.user ?? null;
+      setUser(current);
+      if (!current) {
+        setServiceError("Sign in is required to open the local robot registry.");
+        setRobots([]);
+        return;
+      }
+      const data = await robotStudioApi.robots();
       const next = data.robots;
       setRobots(next);
       setSelectedRobotId((currentId) =>
@@ -150,7 +155,7 @@ export default function RobotStudioApp() {
     void loadCalibration(selectedRobotId);
     const cameraTimer = window.setInterval(() => {
       if (selectedIdRef.current === selectedRobotId) void loadCamera(selectedRobotId, true);
-    }, 700);
+    }, 1200);
     const calibrationTimer = window.setInterval(() => {
       if (selectedIdRef.current === selectedRobotId && tab === "calibration") {
         void loadCalibration(selectedRobotId);
