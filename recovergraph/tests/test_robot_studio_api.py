@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from rg_robot.interfaces.robot_adapter import (
-    CommandAck, GripperReading, JointReading, RobotAdapter, RobotCapabilities,
+    CommandAck, GripperCommand, GripperReading, JointReading, RobotAdapter, RobotCapabilities,
     RobotState, StopMode, TelemetrySample,
 )
-from rg_robot.profiles.robot_profile import RobotProfile
+from rg_robot.profiles.robot_profile import GripperSpec, RobotProfile
 from rg_perception.calibration import CalibrationStore
 from rg_runtime.local.runtime import LocalRobotRuntime
 from rg_runtime.orchestration import ManipulationTaskManager
@@ -41,6 +41,8 @@ class FakeAdapter(RobotAdapter):
         self.position = 0.0
         self.stop_count = 0
         self.commands = []
+        self.gripper_commands = []
+        self.gripper_supported = False
         self.gripper_state = "open"
 
     def connect(self, profile):
@@ -57,6 +59,7 @@ class FakeAdapter(RobotAdapter):
             actuator_count=1,
             joint_control=True,
             joint_feedback=self.feedback,
+            gripper=self.gripper_supported,
             velocity_control=True,
             emergency_stop_input=(self.environment == "hardware"),
         )
@@ -72,7 +75,11 @@ class FakeAdapter(RobotAdapter):
                     velocity=0.0 if self.feedback else None,
                 )
             ] if self.connected else [],
-            gripper=GripperReading(state=self.gripper_state),
+            gripper=GripperReading(
+                state=self.gripper_state,
+                commanded_width=(0.08 if self.gripper_state == "open" else 0.0),
+                measured_width=(0.08 if self.gripper_state == "open" else 0.0),
+            ),
             timestamp=time.time(),
         )
 
@@ -89,6 +96,18 @@ class FakeAdapter(RobotAdapter):
             status="accepted",
         )
 
+    def command_gripper(self, command: GripperCommand):
+        if not self.gripper_supported:
+            raise RuntimeError("fake gripper is not configured")
+        width = command.width
+        if width is None:
+            width = 0.08 if command.open else 0.0
+        self.gripper_state = "open" if width > 0.000001 else "closed"
+        self.gripper_commands.append(command)
+        return CommandAck(
+            command_id=f"fake-gripper-{len(self.gripper_commands)}",
+            status="accepted",
+        )
     def stop(self, mode=StopMode.HOLD):
         self.stop_count += 1
 
@@ -665,15 +684,15 @@ class FakeTaskPerception:
         return self.last
 
 
-def make_manipulation_fixture(observations):
+def make_manipulation_fixture(observations, tmp_path):
     client, adapter, registry = make_client()
     handle = registry.get("studio-test-arm", "operator-a")
-    def after_observation(call_number):
-        if call_number >= 2:
-            adapter.gripper_state = "holding"
+    handle.runtime.ledger_path = tmp_path / "robot-studio-execution.jsonl"
+    handle.runtime.profile.gripper = GripperSpec(
+        type="parallel_jaw", max_width=0.08, min_width=0.0)
+    adapter.gripper_supported = True
 
-    perception = FakeTaskPerception(
-        observations, after_observation=after_observation)
+    perception = FakeTaskPerception(observations)
     handle.perception = perception
     handle.manipulation_manager = ManipulationTaskManager(
         handle.runtime,
@@ -703,6 +722,7 @@ def make_pick_task_payload(*, recovery_trajectories=None):
     plan = {
         "skill": "pick",
         "trajectory": trajectory,
+        "gripper_command": {"open": False},
         "expected_effect": {
             "object_id": "red-0",
             "predicate": "object_lifted",
@@ -731,11 +751,11 @@ def make_pick_task_payload(*, recovery_trajectories=None):
 
 
 class TestVerifiedManipulationTasks:
-    def test_task_advances_only_after_fresh_persisted_effect_verification(self):
+    def test_task_advances_only_after_fresh_persisted_effect_verification(self, tmp_path):
         client, adapter, registry, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
-        ])
+        ], tmp_path)
         created = client.post(
             "/api/v1/robots/studio-test-arm/tasks",
             headers=headers(),
@@ -756,6 +776,8 @@ class TestVerifiedManipulationTasks:
         assert step["status"] == "verified"
         assert step["last_outcome"]["observation_record_id"] == "obs-after"
         assert adapter.commands and len(adapter.commands) == 1
+        assert len(adapter.gripper_commands) == 1
+        assert adapter.gripper_state == "closed"
 
         handle = registry.get("studio-test-arm", "operator-a")
         verified_entries = [
@@ -771,7 +793,7 @@ class TestVerifiedManipulationTasks:
             headers=headers("operator-b"),
         ).json()["tasks"]) == 0
 
-    def test_failed_effect_creates_recovery_proposal_without_automatic_retry(self):
+    def test_failed_effect_creates_recovery_proposal_without_automatic_retry(self, tmp_path):
         recovery_trajectory = {
             "joint_names": ["joint_1"],
             "times": [0.0, 1.0],
@@ -780,7 +802,7 @@ class TestVerifiedManipulationTasks:
         client, adapter, _, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.02, record_id="obs-failed"),
-        ])
+        ], tmp_path)
         payload = make_pick_task_payload(recovery_trajectories={
             "correction_move": recovery_trajectory,
             "regrasp_replace": recovery_trajectory,
@@ -805,6 +827,7 @@ class TestVerifiedManipulationTasks:
         assert step["last_outcome"]["verified"] is False
         assert step["last_outcome"]["recovery_decision"]["chosen"]
         assert len(adapter.commands) == 1, "failed effects must not auto-retry"
+        assert len(adapter.gripper_commands) == 1, "gripper action must not auto-retry"
 
         denied = client.post(
             f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/recover",
@@ -836,7 +859,7 @@ class TestVerifiedManipulationTasks:
         assert not stale.verified
         assert stale.reason == "stale_observation"
 
-    def test_task_step_requires_explicit_confirmation_and_lease(self):
+    def test_task_step_requires_explicit_confirmation_and_lease(self, tmp_path):
         client, adapter, _, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
@@ -870,7 +893,7 @@ class TestVerifiedManipulationTasks:
         assert adapter.commands == []
 
 
-    def test_software_stop_interrupts_a_long_task_between_trajectory_segments(self):
+    def test_software_stop_interrupts_a_long_task_between_trajectory_segments(self, tmp_path):
         client, adapter, registry, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
