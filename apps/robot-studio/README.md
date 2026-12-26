@@ -1,58 +1,193 @@
-# RecoverGraph Robot Studio (scaffold)
+# RecoverGraph Robot Studio
 
-**Status:** scaffold — Milestone 4 (§16). No application code yet; this
-document pins the product surface so the implementation cannot drift.
+**Milestone:** M4 operator workspace · **Route:** `/studio`
 
-Robot Studio is the dedicated operator application for real robot
-operation (§10, ADR-014): hardware discovery, calibration, live control,
-3D animation, task execution and recovery. It is separate from the
-research console in `../../src/`, with its own navigation, layout,
-interaction model and workflows (§10.1). It may share identity, backend
-services and design-system components with the research console.
+Robot Studio is the operator-facing application for inspecting registered
+robots, runtime state, camera observations, calibration, articulated
+kinematics and supervised manual control. It is separate from the research
+console at `/`, but reuses its authenticated user session.
 
-## Planned structure (§10.0)
+## Implemented surface
 
+- Overview and account-scoped robot registry.
+- Robot profile, adapter capability and commissioning inspection.
+- Live-control workstation with camera panel, profile-derived articulated
+  viewer, joint telemetry and safety interlocks.
+- Interactive orbit/zoom views of forward-kinematic joint frames and profile
+  workspace bounds.
+- Camera snapshot and perception health panel. Missing or stale frames are
+  explicitly shown as unavailable/frozen; no sample image is substituted.
+- Planar tabletop calibration wizard: measured pixel/workspace point pairs,
+  RMS result, pending artifact and a separate operator-approval action.
+- Exclusive control lease, heartbeat and explicit arming acknowledgement.
+- Bounded hold-to-run joint jog slices with release/focus-loss software stop.
+- Local-runtime loopback gateway with server-side app-session authentication,
+  a per-runtime user allow-list and no browser-supplied serial/adapter creation.
+
+Tasks, automation, execution history, Cartesian jog and gripper actuation are
+not enabled in this milestone. They remain visibly unavailable until their
+runtime APIs and independent safety checks are implemented. The browser does
+not call an adapter directly.
+
+## Architecture
+
+```text
+Browser (/studio)
+   |
+   | same-origin session cookie
+   v
+Next.js /api/robot-studio/*
+   |
+   | loopback only + server-side gateway secret
+   v
+FastAPI Robot Studio local gateway (127.0.0.1:8765)
+   |
+   | explicitly registered runtime + per-user allow-list
+   v
+LocalRobotRuntime -> independent safety supervisor -> RobotAdapter
+   |
+   +-- PerceptionService -> camera / approved calibration / observation store
+   +-- LeaseManager -> single active control session per robot
 ```
-apps/robot-studio/
-  app/                 application shell + navigation (§10.2)
-  components/          shared UI components (design-system)
-  features/
-    device-manager/    robot registry, profiles, discovery (§10.4)
-    camera-view/       live feed, overlays, frame health (§10.5)
-    calibration/       guided wizard (§10.6)
-    robot-viewer/      3D articulated digital twin (§10.10)
-    manual-control/    joint/Cartesian jog, gripper, lease (§10.5)
-    task-builder/      visual task graph + NL input (§10.7)
-    execution-monitor/ executions + timelines (§10.8)
-    recovery-console/  what was expected/observed/wrong/next (§10.9)
-    history/           execution and event history
-  lib/                 API + WebSocket clients (§12.2, §12.3)
+
+The Next.js proxy rejects non-loopback runtime URLs. The gateway secret is
+never sent to the browser. The Python gateway must not be exposed on a public
+interface; remote access is intended to terminate at the authenticated Next.js
+application and then reach a local edge gateway over a separately secured
+deployment topology.
+
+## Local setup
+
+Install the optional gateway dependencies alongside the project:
+
+```bash
+pip install -e "recovergraph[dev,camera,hardware,studio]"
+bun install
+bunx prisma generate
 ```
 
-## Design direction (§10.1)
+Generate a private gateway secret:
 
-Professional robotics workstation, not a themed admin dashboard: strong
-information hierarchy, large robot visualization, restrained accent
-(dark graphite workspace, cyan/teal for live system state, amber for
-warnings, red reserved for stop/fault), monospaced telemetry, clean
-sans-serif navigation. No fabricated live-looking data when the robot is
-disconnected; a frozen camera frame is visibly frozen; simulated and
-measured motion are visually distinct (§10.10).
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
-## Non-negotiable interaction rules (§10.5)
+Add the same secret to the Python gateway process and the Next.js server
+environment. Do not add it to any `NEXT_PUBLIC_*` variable.
 
-- Jog controls are hold-to-run; releasing the control stops the request.
-- Manual commands require an active control lease (§11.2).
-- Every manual command passes the local safety supervisor; the UI offers
-  no bypass.
-- The active control mode is always visible; autonomous execution needs
-  an explicit transition.
-- The browser is never a low-level motor controller (§20).
+```dotenv
+# .env.local (Next.js server)
+ROBOT_STUDIO_RUNTIME_URL=http://127.0.0.1:8765
+ROBOT_STUDIO_GATEWAY_TOKEN=<generated-secret>
 
-## Reference pattern
+# Python local gateway process
+ROBOT_STUDIO_GATEWAY_TOKEN=<same-generated-secret>
+ROBOT_STUDIO_PORT=8765
+ROBOT_STUDIO_BOOTSTRAP=my_robot_host:build_registry
+```
 
-IRobots' zero-dependency control console (stdlib HTTP + one vanilla-JS
-file: plan review → approve/step/run, prominent e-stop, joint bars vs
-limits, predicates grid, loopback-only binding) is the reference for a
-minimal local fallback console and for the plan-approval flow (see
-`../../recovergraph/docs/robotics/irobots-absorption-plan.md`).
+Implement `build_registry()` in a trusted local module. It must construct
+and connect only the adapters intended for this host, then register each
+runtime with the exact RecoverGraph user IDs allowed to inspect/control it:
+
+```python
+from rg_runtime.studio_api import RobotStudioRegistry
+from rg_runtime.local import LocalRobotRuntime
+
+def build_registry():
+    registry = RobotStudioRegistry()
+
+    # Construct these from host-owned configuration, never browser input:
+    profile = load_validated_robot_profile()
+    adapter = build_configured_adapter(profile)
+    runtime = LocalRobotRuntime(
+        profile,
+        adapter,
+        commissioning=load_validated_commissioning_record(profile),
+        safety_supervisor=build_independent_safety_supervisor(profile),
+    )
+
+    registry.register(
+        runtime,
+        perception=build_configured_perception_service(profile),
+        calibration_store=build_calibration_store(),
+        camera_id="camera-001",
+        authorized_user_ids={"<RecoverGraph User.id>"},
+    )
+    return registry
+```
+
+The helper functions above represent deployment-specific host configuration;
+they are not supplied by this generic milestone. A runtime is not discoverable
+until the bootstrap explicitly registers it. An empty registry is a valid
+observe-only configuration.
+
+Start the gateway and Next.js app in separate terminals on the same machine:
+
+```bash
+python -m rg_runtime.studio_api
+bun run dev
+```
+
+Sign in to RecoverGraph at `/`, then open
+[`http://localhost:3000/studio`](http://localhost:3000/studio).
+
+The `ROBOT_STUDIO_RUNTIME_URL` value must remain a loopback address:
+`127.0.0.1`, `localhost`, or `::1`. Running the Next.js server and local
+gateway in separate Docker containers does not satisfy this loopback topology
+by default; use a same-network local process layout or a deliberately designed
+host-network arrangement rather than opening the robot gateway to the LAN.
+
+## Operation and safety
+
+1. The local runtime must be preconfigured and registered with an allow-list
+   of authenticated RecoverGraph user IDs.
+2. The selected runtime must report a successful adapter handshake and fresh
+   telemetry before a lease can be acquired.
+3. A single operator acquires the per-robot manual lease. The page renews it
+   periodically; lease expiry or release blocks further commands.
+4. Manual control requires a separate explicit arming acknowledgement.
+5. A jog is a 120 ms bounded joint-space trajectory slice, with position,
+   velocity, telemetry and local supervisor checks. Releasing the control,
+   pointer cancellation, browser focus loss or page exit requests software
+   stop. The device/runtime watchdog remains a separate backstop.
+6. Physical jog is blocked when the hardware adapter does not declare measured
+   joint feedback. Commanded servo setpoints are not rendered as measured
+   robot pose.
+7. The browser's software stop is not a physical emergency stop. The UI does
+   not expose a remote physical e-stop reset.
+
+The profile's joint order, positions, limits and kinematic model are the
+authority for the viewer and controls. If a model, current joint state or
+camera observation is missing, the affected view is unavailable rather than
+filled with fabricated state.
+
+### Calibration boundary
+
+This wizard fits a planar tabletop homography from at least four measured
+pixel/workspace correspondences. It stores a pending immutable calibration
+version and requires a separate explicit approval action. The calibration
+store enforces the 5 mm configured RMS gate.
+
+This is not a full camera calibration flow. General 3D RGB-D pose estimation
+still needs calibrated camera intrinsics and measured camera-to-robot
+extrinsics. Physical camera mounting, robot base/tool transforms, workspace
+limits and emergency-stop circuits must be independently validated before
+physical motion can be enabled.
+
+## Verification
+
+Run the local tests and checks:
+
+```bash
+python -m pytest recovergraph/tests/test_robot_studio_api.py -q
+python -m pytest recovergraph/tests -q
+python -m pytest engine/tests -q
+bun run typecheck
+bun run lint
+bun run build
+```
+
+The GitHub Actions workflow additionally builds the default non-actuating
+ESP32 firmware and the engine/dashboard container images. Passing software
+checks is not physical robot validation.
