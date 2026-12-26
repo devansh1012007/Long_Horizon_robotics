@@ -156,7 +156,10 @@ class PerceptionService:
         }
 
     def preview(
-        self, *, now: float | None = None
+        self,
+        *,
+        camera_id: str | None = None,
+        now: float | None = None,
     ) -> tuple[CameraFrame | None, str | None, dict]:
         """Capture a display-only frame without detection, tracking or archiving.
 
@@ -172,21 +175,12 @@ class PerceptionService:
         if not self.camera.is_open():
             return None, "camera_not_open", camera_health
 
-        expected_version = None
-        if self.require_approved_calibration:
-            if self.calibration is None:
-                return None, "camera_calibration_required", camera_health
-            if not (
-                self.calibration.usable_for_planar_perception
-                or self.calibration.usable_for_3d_perception
-            ):
-                return None, "camera_calibration_not_approved", camera_health
-            expected_version = self.calibration.version
-
+        # This path is deliberately display-only. An uncalibrated camera
+        # must still be visible so the operator can perform initial
+        # calibration. It does not produce detections, update tracks or
+        # provide a scene to the motion supervisor.
         try:
-            frame = self.camera.capture(
-                calibration_version=expected_version or 0
-            )
+            frame = self.camera.capture(calibration_version=0)
         except Exception as exc:
             self._last_error = f"preview_capture_failed:{type(exc).__name__}"
             return None, "camera_capture_failed", self.camera.health()
@@ -200,14 +194,9 @@ class PerceptionService:
             now=instant,
             max_age_s=self.max_frame_age_s,
             min_quality=self.min_frame_quality,
-            required_calibration_version=expected_version,
-            expected_camera_id=(
-                self.calibration.camera_id if self.calibration is not None else None
-            ),
-            expected_image_size=(
-                (self.calibration.image_width, self.calibration.image_height)
-                if self.calibration is not None else None
-            ),
+            required_calibration_version=None,
+            expected_camera_id=camera_id,
+            expected_image_size=None,
         )
         if reason is not None:
             return None, reason, self.camera.health()
