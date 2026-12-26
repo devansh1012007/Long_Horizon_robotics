@@ -608,6 +608,12 @@ class LocalRobotRuntime:
             self.state_machine.transition(ExecutionState.IDLE, "operator stop requested")
 
     def disconnect(self) -> None:
+        # Serialize adapter teardown with trajectory/gripper commands. Stop
+        # remains out-of-band and must be requested before waiting on this lock.
+        with self._execution_lock:
+            self._disconnect_locked()
+
+    def _disconnect_locked(self) -> None:
         if not self._connected:
             return
         current = self.state_machine.state
