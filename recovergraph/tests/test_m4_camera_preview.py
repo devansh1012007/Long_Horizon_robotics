@@ -110,6 +110,18 @@ def test_display_preview_is_available_before_initial_calibration():
     assert detector.calls == 0
 
 
+def test_preview_rejects_a_frame_from_a_different_camera_identity():
+    camera = PreviewCamera()
+    service, detector = make_service(camera)
+
+    frame, reason, _ = service.preview(camera_id="registered-camera")
+
+    assert frame is None
+    assert reason == "camera_identity_mismatch"
+    assert camera.capture_calls == 1
+    assert detector.calls == 0
+
+
 def test_preview_requires_camera_to_be_open():
     camera = PreviewCamera(opened=False)
     service, _ = make_service(camera)
