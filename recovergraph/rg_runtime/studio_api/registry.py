@@ -38,6 +38,7 @@ class RobotStudioHandle:
     lock: threading.RLock = field(default_factory=threading.RLock)
     perception_lock: threading.RLock = field(default_factory=threading.RLock)
     armed_session_id: str | None = None
+    disconnecting: bool = False
     last_safety_verdict: dict | None = None
     kinematics: Kinematics | None = None
     kinematics_error: str | None = None
