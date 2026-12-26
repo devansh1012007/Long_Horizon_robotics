@@ -1,6 +1,7 @@
 """Robot Studio local gateway, authentication, lease and jog API tests."""
 import math
 import time
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -347,6 +348,31 @@ class TestRobotRegistryAndLease:
         assert len(registry) == 1
 
 
+class FreshCalibrationFrame:
+    camera_id = "camera-test"
+    width = 640
+    height = 480
+
+    def is_usable(self, now, max_age_s=0.5):
+        return True
+
+
+class CalibrationCamera:
+    def __init__(self, *, width=640, height=480, opened=True):
+        self.width = width
+        self.height = height
+        self.opened = opened
+
+    def is_open(self):
+        return self.opened
+
+    def capture(self, calibration_version=0):
+        frame = FreshCalibrationFrame()
+        frame.width = self.width
+        frame.height = self.height
+        return frame if self.opened else None
+
+
 class TestCameraAndCalibration:
     def test_missing_camera_service_is_not_reported_as_live(self):
         client, _, _ = make_client()
@@ -372,6 +398,7 @@ class TestCameraAndCalibration:
         registry = RobotStudioRegistry()
         registry.register(
             runtime,
+            perception=SimpleNamespace(camera=CalibrationCamera()),
             calibration_store=store,
             camera_id="camera-test",
             authorized_user_ids=["operator-a"],
@@ -419,6 +446,7 @@ class TestCameraAndCalibration:
         registry = RobotStudioRegistry()
         registry.register(
             runtime,
+            perception=SimpleNamespace(camera=CalibrationCamera()),
             calibration_store=CalibrationStore(tmp_path / "calibrations"),
             camera_id="camera-test",
             authorized_user_ids=["operator-a"],
@@ -429,3 +457,29 @@ class TestCameraAndCalibration:
             headers=headers("operator-b"),
         )
         assert response.status_code == 404
+
+    def test_calibration_rejects_dimensions_that_do_not_match_camera(self, tmp_path):
+        runtime = LocalRobotRuntime(make_profile(), FakeAdapter())
+        registry = RobotStudioRegistry()
+        registry.register(
+            runtime,
+            perception=SimpleNamespace(camera=CalibrationCamera(width=320, height=240)),
+            calibration_store=CalibrationStore(tmp_path / "calibrations"),
+            camera_id="camera-test",
+            authorized_user_ids=["operator-a"],
+        )
+        client = TestClient(create_app(registry, gateway_token=GATEWAY_TOKEN))
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/calibration/fit-planar",
+            headers=headers(),
+            json={
+                "image_points": [[0, 0], [100, 0], [0, 100], [100, 100]],
+                "world_points": [[0, 0], [0.1, 0], [0, 0.1], [0.1, 0.1]],
+                "image_width": 640,
+                "image_height": 480,
+                "table_z": 0.0,
+            },
+        )
+        assert response.status_code == 422
+        assert "does not match fresh camera frame" in response.json()["detail"]
+        assert registry.get("studio-test-arm", "operator-a").calibration_store.versions("camera-test") == []
