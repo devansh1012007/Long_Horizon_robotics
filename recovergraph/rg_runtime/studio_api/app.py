@@ -397,22 +397,23 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "reason": "no_camera_perception_service_registered",
                 "camera_health": None, "frame": None, "image_data_url": None,
             }
-        observation = handle.perception.observe()
-        image_data_url = None
-        if observation.observation_record_id and handle.perception.observation_store:
-            try:
-                archived = handle.perception.observation_store.load(
-                    handle.camera_id or observation.frame["camera_id"],
-                    observation.observation_record_id,
-                )
-                import cv2
-                bgr = cv2.cvtColor(archived["image"], cv2.COLOR_RGB2BGR)
-                ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-                if ok:
-                    image_data_url = "data:image/jpeg;base64," + base64.b64encode(
-                        encoded.tobytes()).decode("ascii")
-            except (ImportError, ObservationStoreError, KeyError, ValueError):
-                image_data_url = None
+        with handle.lock:
+            observation = handle.perception.observe()
+            image_data_url = None
+            if observation.observation_record_id and handle.perception.observation_store:
+                try:
+                    archived = handle.perception.observation_store.load(
+                        handle.camera_id or observation.frame["camera_id"],
+                        observation.observation_record_id,
+                    )
+                    import cv2
+                    bgr = cv2.cvtColor(archived["image"], cv2.COLOR_RGB2BGR)
+                    ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    if ok:
+                        image_data_url = "data:image/jpeg;base64," + base64.b64encode(
+                            encoded.tobytes()).decode("ascii")
+                except (ImportError, ObservationStoreError, KeyError, ValueError):
+                    image_data_url = None
         return {
             "available": bool(observation.camera_available and observation.accepted_frame),
             "frozen": not observation.accepted_frame,
@@ -463,6 +464,18 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
             wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
+            current = None
+            try:
+                current = handle.calibration_store.load_current(handle.camera_id)
+            except CalibrationError:
+                current = None
+            if current is not None and (
+                current.image_width != payload.image_width
+                or current.image_height != payload.image_height
+            ):
+                # Resolution changes create a new version while preserving
+                # the prior approved artifact in the store.
+                wizard.reset_capture_state()
             artifact = wizard.fit_tabletop(
                 payload.image_points, payload.world_points,
                 image_width=payload.image_width,
