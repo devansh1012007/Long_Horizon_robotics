@@ -409,8 +409,18 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             try:
                 import cv2
                 bgr = cv2.cvtColor(frame.image, cv2.COLOR_RGB2BGR)
+                height, width = bgr.shape[:2]
+                scale = min(1.0, 1280.0 / width, 720.0 / height)
+                if scale < 1.0:
+                    preview_width = max(1, int(round(width * scale)))
+                    preview_height = max(1, int(round(height * scale)))
+                    bgr = cv2.resize(
+                        bgr,
+                        (preview_width, preview_height),
+                        interpolation=cv2.INTER_AREA,
+                    )
                 ok, encoded = cv2.imencode(
-                    ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82]
+                    ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 78]
                 )
                 if ok:
                     image_data_url = "data:image/jpeg;base64," + base64.b64encode(
