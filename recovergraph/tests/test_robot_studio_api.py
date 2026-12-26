@@ -245,6 +245,42 @@ class TestRobotRegistryAndLease:
         )
         assert wrong_owner.status_code == 403
 
+    def test_authorized_observer_can_request_software_stop_without_lease_ownership(self):
+        client, adapter, registry = make_client()
+        client.post(
+            "/api/v1/robots/studio-test-arm/connect",
+            headers=headers("operator-a"),
+        )
+        lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers("operator-a"),
+            json={"mode": "manual"},
+        ).json()["lease"]
+        armed = client.post(
+            "/api/v1/robots/studio-test-arm/arm",
+            headers=headers("operator-a"),
+            json={"session_id": lease["session_id"], "explicit_confirmation": True},
+        )
+        assert armed.status_code == 200
+
+        stopped = client.post(
+            "/api/v1/robots/studio-test-arm/stop",
+            headers=headers("operator-b"),
+            json={},
+        )
+        assert stopped.status_code == 200
+        assert stopped.json()["stopped"] is True
+        assert adapter.stop_count == 1
+        handle = registry.get("studio-test-arm", "operator-a")
+        # A software stop disarms, but it does not steal or release the
+        # owning operator's lease.
+        assert handle.armed_session_id is None
+        active = handle.active_lease()
+        assert active is not None
+        assert active.user_id == "operator-a"
+        assert active.session_id == lease["session_id"]
+
+
     def test_other_authorized_operator_cannot_disconnect_active_lease_owner(self):
         client, adapter, registry = make_client()
         client.post(
