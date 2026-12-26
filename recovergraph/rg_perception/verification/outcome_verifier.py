@@ -13,6 +13,7 @@ labels where it does not (§9.3).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import numpy as np
 from rg_core.types import FAULTS
