@@ -1085,8 +1085,11 @@ class TestVerifiedManipulationTasks:
         task_id = created.json()["task_id"]
         command_started = threading.Event()
         release_command = threading.Event()
+        disconnect_started = threading.Event()
+        release_disconnect = threading.Event()
         original_move = adapter.move_to_joint_positions
         original_stop = adapter.stop
+        original_disconnect = adapter.disconnect
 
         def blocking_move(positions, duration_s, command_id=None):
             command_started.set()
@@ -1097,9 +1100,16 @@ class TestVerifiedManipulationTasks:
             original_stop(mode)
             release_command.set()
 
+        def blocking_disconnect():
+            disconnect_started.set()
+            assert release_disconnect.wait(3.0)
+            original_disconnect()
+
         adapter.move_to_joint_positions = blocking_move
         adapter.stop = stop_and_release
+        adapter.disconnect = blocking_disconnect
         execution_response = {}
+        disconnect_response = {}
 
         def execute():
             execution_response["response"] = client.post(
@@ -1108,17 +1118,36 @@ class TestVerifiedManipulationTasks:
                 json={"session_id": session_id, "explicit_confirmation": True},
             )
 
+        def disconnect():
+            disconnect_response["response"] = client.post(
+                "/api/v1/robots/studio-test-arm/disconnect", headers=headers())
+
         worker = threading.Thread(target=execute, daemon=True)
         worker.start()
         assert command_started.wait(2.0)
-        disconnected = client.post(
-            "/api/v1/robots/studio-test-arm/disconnect", headers=headers())
-        assert disconnected.status_code == 200, disconnected.text
+        teardown = threading.Thread(target=disconnect, daemon=True)
+        teardown.start()
+        assert disconnect_started.wait(2.0), "adapter teardown did not begin after stop"
+
+        reconnect = client.post(
+            "/api/v1/robots/studio-test-arm/connect", headers=headers())
+        assert reconnect.status_code == 409
+        new_lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers(), json={"mode": "manual"},
+        )
+        assert new_lease.status_code == 409
+
+        release_disconnect.set()
         worker.join(timeout=3.0)
+        teardown.join(timeout=3.0)
         assert not worker.is_alive(), "task request deadlocked during owner disconnect"
+        assert not teardown.is_alive(), "adapter teardown did not finish"
         assert execution_response["response"].status_code == 200
         assert execution_response["response"].json()["status"] == "blocked"
+        assert disconnect_response["response"].status_code == 200
         assert len(adapter.commands) == 1
         assert adapter.connected is False
-        assert registry.get("studio-test-arm", "operator-a").runtime.state_machine.state.value == "disconnected"
-
+        handle = registry.get("studio-test-arm", "operator-a")
+        assert handle.disconnecting is False
+        assert handle.runtime.state_machine.state.value == "disconnected"
