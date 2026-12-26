@@ -859,6 +859,35 @@ class TestVerifiedManipulationTasks:
         assert not stale.verified
         assert stale.reason == "stale_observation"
 
+        track.last_seen = time.time()
+        track.class_name = "blue_cube"
+        class_mismatch = verify_observation(
+            ExpectedEffect(
+                "red-0", "object_lifted",
+                target_pose=(0.1, 0.0, 0.02, 0.0),
+                class_name="red_cube",
+            ),
+            [track],
+            now=time.time(),
+        )
+        assert not class_mismatch.verified
+        assert class_mismatch.reason == "target_class_mismatch"
+
+        track.class_name = "red_cube"
+        release_expected = ExpectedEffect(
+            "red-0",
+            "object_at_pose",
+            target_pose=(0.1, 0.0, 0.09, 0.0),
+            required_gripper_state="open",
+        )
+        not_released = verify_observation(
+            release_expected, [track], now=time.time(), gripper_state="closed")
+        assert not not_released.verified
+        assert not_released.reason == "gripper_state_does_not_match_expected"
+        released = verify_observation(
+            release_expected, [track], now=time.time(), gripper_state="open")
+        assert released.verified
+
     def test_task_step_requires_explicit_confirmation_and_lease(self, tmp_path):
         client, adapter, _, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
