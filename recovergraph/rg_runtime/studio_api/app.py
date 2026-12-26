@@ -415,9 +415,21 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 except (ImportError, ObservationStoreError, KeyError, ValueError):
                     image_data_url = None
         return {
-            "available": bool(observation.camera_available and observation.accepted_frame),
-            "frozen": not observation.accepted_frame,
-            "reason": observation.reason or observation.persistence_error,
+            "available": bool(
+                observation.camera_available and observation.accepted_frame
+                and image_data_url is not None
+            ),
+            "frozen": not bool(
+                observation.camera_available and observation.accepted_frame
+                and image_data_url is not None
+            ),
+            "reason": (
+                observation.reason
+                or observation.persistence_error
+                or ("no persisted camera image is available for preview"
+                    if observation.accepted_frame and image_data_url is None
+                    else None)
+            ),
             "camera_health": observation.camera_health,
             "frame": observation.frame,
             "image_data_url": image_data_url,
