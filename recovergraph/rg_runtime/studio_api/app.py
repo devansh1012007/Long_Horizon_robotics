@@ -64,6 +64,20 @@ class PlanarCalibrationRequest(BaseModel):
     table_z: float = Field(default=0.0, ge=-10.0, le=10.0)
 
 
+class TaskCreateRequest(BaseModel):
+    task_graph: dict
+    step_plans: dict[str, dict]
+
+
+class TaskStepRequest(BaseModel):
+    session_id: str = Field(min_length=32, max_length=128)
+    explicit_confirmation: bool
+
+
+class TaskRecoveryRequest(TaskStepRequest):
+    action: str = Field(min_length=1, max_length=64)
+
+
 class AppState:
     def __init__(self, registry: RobotStudioRegistry, token: str):
         self.registry = registry
@@ -139,6 +153,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             if handle.runtime.state_machine.state.value != "disconnected":
                 return handle.detail()
             try:
@@ -149,17 +165,22 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
 
     @app.post("/api/v1/robots/{robot_id}/disconnect")
     def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
-                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             lease = handle.active_lease()
             if lease is not None and lease.user_id != operator:
                 raise HTTPException(
                     status_code=423,
                     detail="another operator holds the control lease; ask them to release it before disconnecting",
                 )
+            handle.disconnecting = True
+            if handle.manipulation_manager is not None:
+                handle.manipulation_manager.request_stop()
             if lease is not None:
                 try:
                     if handle.runtime.state_machine.state.value not in ("faulted", "emergency_stopped"):
@@ -168,8 +189,14 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     pass
                 handle.lease_manager.release(lease)
             handle.armed_session_id = None
+        # Do not hold handle.lock while waiting for the runtime execution lock:
+        # an in-flight segment may need the lease check callback to return.
+        try:
             handle.runtime.disconnect()
-            return handle.detail()
+        finally:
+            with handle.lock:
+                handle.disconnecting = False
+        return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/control-lease")
     def acquire_lease(robot_id: str, payload: LeaseRequest,
@@ -179,6 +206,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
             # Reconcile expiry with the runtime's armed state before allowing
             # a new operator to become the single lease holder.
             handle.active_lease()
@@ -368,12 +397,165 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "reason": "physical emergency stop is asserted",
                 }
             try:
+                if handle.manipulation_manager is not None:
+                    handle.manipulation_manager.request_stop()
                 handle.runtime.stop()
                 handle.runtime.disarm()
             except Exception as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             handle.armed_session_id = None
         return {"stopped": True, "physical_estop": False}
+
+    @app.get("/api/v1/robots/{robot_id}/tasks")
+    def list_manipulation_tasks(
+        robot_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        return {"tasks": handle.manipulation_manager.list_tasks(operator)}
+
+    @app.post("/api/v1/robots/{robot_id}/tasks")
+    def create_manipulation_task(
+        robot_id: str,
+        payload: TaskCreateRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return handle.manipulation_manager.create_task(
+                operator, payload.task_graph, payload.step_plans)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/robots/{robot_id}/tasks/{task_id}")
+    def get_manipulation_task(
+        robot_id: str,
+        task_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return handle.manipulation_manager.get_task(operator, task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/execute")
+    def execute_manipulation_step(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        payload: TaskStepRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        cancel_generation = handle.manipulation_manager.stop_generation
+        try:
+            require_lease(handle, operator, payload.session_id)
+            # Do not hold handle.lock during a long trajectory. The runtime
+            # serializes motion separately, while the stop route remains able
+            # to reach the adapter and signal cancellation.
+            result = handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
+            )
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            return result
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/recover")
+    def execute_approved_recovery(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        payload: TaskRecoveryRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        cancel_generation = handle.manipulation_manager.stop_generation
+        try:
+            require_lease(handle, operator, payload.session_id)
+            result = handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                recovery_action=payload.action,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
+            )
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            return result
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/revalidate")
+    def revalidate_manipulation_step(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return handle.manipulation_manager.revalidate_step(
+                operator, task_id, step_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except (RuntimeError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/robots/{robot_id}/camera")
     def camera_snapshot(robot_id: str,

@@ -147,11 +147,18 @@ async function proxy(req: Request, context: Context) {
   });
   let body: ArrayBuffer | undefined;
   if (method !== "GET") {
+    const maxBodyBytes =
+      method === "POST" &&
+      segments.length === 3 &&
+      segments[0] === "robots" &&
+      segments[2] === "tasks"
+        ? 1024 * 1024
+        : 64 * 1024;
     try {
-      body = await readBodyLimited(req, 64 * 1024);
+      body = await readBodyLimited(req, maxBodyBytes);
     } catch {
       return NextResponse.json(
-        { error: "Robot Studio request body exceeds the 64 KiB limit." },
+        { error: `Robot Studio request body exceeds the ${Math.round(maxBodyBytes / 1024)} KiB limit.` },
         { status: 413 },
       );
     }

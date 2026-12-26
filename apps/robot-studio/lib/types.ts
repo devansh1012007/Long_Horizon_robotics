@@ -174,3 +174,63 @@ export type JogResponse = {
   duration_s: number;
   safety_verdict: NonNullable<RobotDetail["last_safety_verdict"]>;
 };
+
+
+export type TaskVerification = {
+  matched?: boolean;
+  verified?: boolean;
+  confidence?: number;
+  reason?: string | null;
+  observation_age_s?: number | null;
+  fault_hypotheses?: string[];
+  observed_pose?: number[] | null;
+  delta_m?: number | null;
+};
+
+export type TaskRecoveryDecision = {
+  chosen: string;
+  escalate?: boolean;
+  report?: Record<string, unknown> | null;
+  feasible?: Array<[string, number] | { action: string; expected_cost?: number }>;
+  cost_terms?: Record<string, number>;
+};
+
+export type TaskOutcome = {
+  verified?: boolean;
+  reason?: string;
+  verification?: TaskVerification;
+  diagnosis?: { argmax: string; posterior: Record<string, number> };
+  recovery_decision?: TaskRecoveryDecision;
+  probe_suggestion?: { name: string; expected_information_gain: number } | null;
+  observation_record_id?: string | null;
+  recovery_required?: boolean;
+  revalidated?: boolean;
+};
+
+export type ManipulationTaskStep = {
+  step_id: string;
+  skill: string;
+  args: Record<string, unknown>;
+  preconditions: string[];
+  effects: string[];
+  dependencies: string[];
+  status: "pending" | "executing" | "verified" | "stale" | "recovery_required" | "blocked" | string;
+  attempts: number;
+  recovery_attempts: number;
+  last_outcome: TaskOutcome | null;
+  last_recovery: Record<string, unknown> | null;
+  recovery_options: string[];
+};
+
+export type ManipulationTask = {
+  task_id: string;
+  owner_id: string;
+  label: string;
+  status: "ready" | "running" | "recovery_required" | "completed" | "blocked" | string;
+  created_at: number;
+  steps: ManipulationTaskStep[];
+  verified_steps: string[];
+  stale_steps: string[];
+  last_failure: Record<string, unknown> | null;
+  task_graph?: Record<string, unknown>;
+};

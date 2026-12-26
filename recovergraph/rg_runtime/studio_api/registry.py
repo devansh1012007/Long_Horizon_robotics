@@ -19,6 +19,7 @@ from rg_perception.pipeline import PerceptionService
 from rg_robot.kinematics.kinematics import Kinematics
 from rg_robot.kinematics.urdf import UrdfError, load_chain
 from rg_runtime.local.runtime import LocalRobotRuntime
+from rg_runtime.orchestration import ManipulationTaskManager
 from rg_runtime.sessions.lease import ControlLease, LeaseError, LeaseManager
 
 
@@ -37,9 +38,11 @@ class RobotStudioHandle:
     lock: threading.RLock = field(default_factory=threading.RLock)
     perception_lock: threading.RLock = field(default_factory=threading.RLock)
     armed_session_id: str | None = None
+    disconnecting: bool = False
     last_safety_verdict: dict | None = None
     kinematics: Kinematics | None = None
     kinematics_error: str | None = None
+    manipulation_manager: ManipulationTaskManager | None = None
 
     @property
     def robot_id(self) -> str:
@@ -82,6 +85,12 @@ class RobotStudioHandle:
 
     def __post_init__(self) -> None:
         self._load_kinematics()
+        if self.manipulation_manager is None:
+            self.manipulation_manager = ManipulationTaskManager(
+                self.runtime,
+                self.perception,
+                perception_lock=self.perception_lock,
+            )
 
     def lease_view(self) -> dict | None:
         lease = self.active_lease()
@@ -291,6 +300,8 @@ class RobotStudioRegistry:
             return
         try:
             with handle.lock:
+                if handle.manipulation_manager is not None:
+                    handle.manipulation_manager.request_stop()
                 lease = handle.active_lease()
                 if lease is not None:
                     try:
@@ -299,7 +310,9 @@ class RobotStudioRegistry:
                         pass
                     handle.lease_manager.release(lease)
                 handle.armed_session_id = None
-                handle.runtime.disconnect()
+            # Runtime disconnect takes the execution lock and therefore must
+            # run after releasing the lease/registry lock.
+            handle.runtime.disconnect()
         finally:
             if handle.perception is not None:
                 with handle.perception_lock:

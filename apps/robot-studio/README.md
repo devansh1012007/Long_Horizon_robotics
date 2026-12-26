@@ -29,10 +29,12 @@ console at `/`, but reuses its authenticated user session.
 - Local-runtime loopback gateway with server-side app-session authentication,
   a per-runtime user allow-list and no browser-supplied serial/adapter creation.
 
-Tasks, automation, execution history, Cartesian jog and gripper actuation are
-not enabled in this milestone. They remain visibly unavailable until their
-runtime APIs and independent safety checks are implemented. The browser does
-not call an adapter directly.
+The M5 Tasks workspace is now wired to the local verified-manipulation API.
+Autonomous/background task execution, IK-based trajectory generation,
+Cartesian jog and arbitrary gripper actuation remain unavailable. Gripper
+open/close is only allowed as an explicitly declared sub-action inside an
+operator-approved task step, and only when the robot profile and adapter both
+declare gripper support. The browser never calls an adapter directly.
 
 ## Architecture
 
@@ -51,7 +53,9 @@ FastAPI Robot Studio local gateway (127.0.0.1:8765)
    v
 LocalRobotRuntime -> independent safety supervisor -> RobotAdapter
    |
-   +-- PerceptionService -> camera / approved calibration / observation store
+   +-- ManipulationTaskManager -> task DAG / one confirmed step at a time
+   +-- PerceptionService -> persisted pre/post observations / effect verification
+   +-- ExecutionLedger -> append-only JSONL action, gripper and outcome records
    +-- LeaseManager -> single active control session per robot
 ```
 
@@ -98,6 +102,7 @@ inspect/control it. The robot adapter itself remains disconnected until an
 authorized operator uses **Connect** in Robot Studio:
 
 ```python
+from pathlib import Path
 from rg_runtime.studio_api import RobotStudioRegistry
 from rg_runtime.local import LocalRobotRuntime
 
@@ -112,6 +117,12 @@ def build_registry():
         adapter,
         commissioning=load_validated_commissioning_record(profile),
         safety_supervisor=build_independent_safety_supervisor(profile),
+        # Required for M5 verified task execution. Use one private JSONL file
+        # per physical/simulated robot and ensure the host can append to it.
+        ledger_path=(
+            Path.home() / ".local" / "state" / "recovergraph" / "ledger"
+            / f"{profile.robot.id}.jsonl"
+        ),
     )
     perception = build_configured_perception_service(profile)
     perception.start()  # opens the trusted host camera for display preview / observation
@@ -171,6 +182,62 @@ The profile's joint order, positions, limits and kinematic model are the
 authority for the viewer and controls. If a model, current joint state or
 camera observation is missing, the affected view is unavailable rather than
 filled with fabricated state.
+
+### M5 verified manipulation boundary
+
+The Tasks workspace registers an operator-authored task DAG and one bounded
+joint-space trajectory per subgoal. Creating a task is plan-only; it does not
+arm or move the robot. Every step and every recovery motion requires its own
+explicit confirmation while the same operator holds the current robot lease.
+The runtime re-checks lease ownership between trajectory segments and the
+software-stop route can cancel a running task out-of-band.
+
+Before motion, the local manager checks the supported task preconditions:
+`reachable(object_class)` from a fresh high-confidence camera track,
+`gripper_empty` from gripper telemetry, and `holding(object_class)` from
+both gripper state and a visible lifted object. Unknown predicates fail closed.
+A trajectory must use the exact robot-profile joint order, start close to
+current joint telemetry, remain within configured duration/point bounds, and
+pass the independent local safety supervisor. Physical hardware execution is
+blocked unless measured joint feedback is advertised.
+
+A task step may include one explicit gripper open/close/width command. The
+adapter must advertise gripper capability and the robot profile must define
+valid width limits. Force commands are disabled because no calibrated force
+limit is available. A pick whose graph effect declares `holding(object)`
+requires an object-lifted observation with the expected detector class,
+confidence of at least 0.90, freshness within 0.50 seconds, and a gripper state
+of `closed` or `holding`. A place whose graph effect declares
+`gripper_empty` also requires camera pose verification and a gripper state of
+`open`.
+
+Every step starts with a durable approval record in the configured
+`ledger_path`. Trajectory segments, gripper acknowledgement/telemetry and
+post-action verification/diagnosis are appended to that per-robot JSONL ledger
+and fsynced. If the ledger is missing or cannot be written, the runtime blocks
+motion or refuses to mark a step verified. Restrict filesystem permissions:
+the ledger contains robot positions, object observations and execution
+metadata.
+
+When an effect is not verified, RecoverGraph diagnoses the observation,
+invalidates affected task-graph state and records a recovery proposal. It does
+not retry automatically and does not synthesize a recovery trajectory. The
+operator may reobserve/revalidate without motion, escalate, or explicitly
+approve a proposed recovery action for which a separate operator-authored,
+profile-ordered trajectory was supplied in the task plan. Recovery uses the
+same lease, arming, supervision, stop and ledger checks.
+
+**Persistence boundary:** task definitions and per-step UI state are held in
+the local gateway process memory and are lost if that process restarts. The
+execution ledger is durable and append-only, but it is not yet a task-resume
+database. Re-register task plans after a gateway restart; do not infer a
+completed task from an in-memory state that no longer exists. Automatic
+resume/replay is deliberately not provided.
+
+Task trajectories are authored and reviewed outside this workspace. M5 does
+not generate IK, collision-free paths, grasp poses or autonomous task plans.
+No physical robot, camera, gripper, ESP32 teleoperation or emergency-stop
+validation is claimed by passing software CI.
 
 ### Calibration boundary
 
