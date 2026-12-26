@@ -133,7 +133,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"status": "ok", "service": "robot-studio-local", "robots": len(registry)}
 
     @app.get("/api/v1/robots")
-    async def list_robots(_operator: str = Header(alias="X-RG-Operator-ID"),
+    def list_robots(_operator: str = Header(alias="X-RG-Operator-ID"),
                           gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         # Reuse the same constant-time gateway validation used by control APIs.
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -141,7 +141,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"robots": registry.list(_operator)}
 
     @app.get("/api/v1/robots/{robot_id}")
-    async def get_robot(robot_id: str,
+    def get_robot(robot_id: str,
                         operator: str = Header(alias="X-RG-Operator-ID"),
                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -150,7 +150,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/connect")
-    async def connect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
+    def connect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
@@ -165,7 +165,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/disconnect")
-    async def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
+    def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
                                gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
@@ -184,7 +184,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/control-lease")
-    async def acquire_lease(robot_id: str, payload: LeaseRequest,
+    def acquire_lease(robot_id: str, payload: LeaseRequest,
                             operator: str = Header(alias="X-RG-Operator-ID"),
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -204,7 +204,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"lease": lease.to_dict()}
 
     @app.post("/api/v1/robots/{robot_id}/control-lease/heartbeat")
-    async def heartbeat_lease(robot_id: str, payload: LeaseHeartbeat,
+    def heartbeat_lease(robot_id: str, payload: LeaseHeartbeat,
                               operator: str = Header(alias="X-RG-Operator-ID"),
                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -220,7 +220,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"lease": lease.to_dict()}
 
     @app.delete("/api/v1/robots/{robot_id}/control-lease")
-    async def release_lease(robot_id: str, payload: LeaseRelease,
+    def release_lease(robot_id: str, payload: LeaseRelease,
                             operator: str = Header(alias="X-RG-Operator-ID"),
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -239,7 +239,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"released": True, "robot_id": robot_id}
 
     @app.post("/api/v1/robots/{robot_id}/arm")
-    async def arm_robot(robot_id: str, payload: ArmRequest,
+    def arm_robot(robot_id: str, payload: ArmRequest,
                         operator: str = Header(alias="X-RG-Operator-ID"),
                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -258,7 +258,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"armed": True, "robot_id": robot_id, "state": handle.runtime.state_machine.state.value}
 
     @app.post("/api/v1/robots/{robot_id}/jog-step")
-    async def jog_step(robot_id: str, payload: JogStepRequest,
+    def jog_step(robot_id: str, payload: JogStepRequest,
                        operator: str = Header(alias="X-RG-Operator-ID"),
                        gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -311,7 +311,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 if runtime.environment == "hardware" and runtime.profile.safety.require_camera:
                     if handle.perception is None:
                         raise RuntimeInterlockError("profile requires a configured camera/perception service")
-                    observation = handle.perception.observe()
+                    with handle.perception_lock:
+                        observation = handle.perception.observe()
                     if not observation.usable_for_motion_review:
                         raise RuntimeInterlockError(
                             f"camera/perception gate rejected jog: {observation.reason or observation.persistence_error}")
@@ -359,7 +360,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/stop")
-    async def stop_robot(robot_id: str, payload: StopRequest,
+    def stop_robot(robot_id: str, payload: StopRequest,
                          operator: str = Header(alias="X-RG-Operator-ID"),
                          gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -387,7 +388,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         return {"stopped": True, "physical_estop": False}
 
     @app.get("/api/v1/robots/{robot_id}/camera")
-    async def camera_snapshot(robot_id: str,
+    def camera_snapshot(robot_id: str,
                               operator: str = Header(alias="X-RG-Operator-ID"),
                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -399,11 +400,11 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "reason": "no_camera_perception_service_registered",
                 "camera_health": None, "frame": None, "image_data_url": None,
             }
-        with handle.lock:
+        with handle.perception_lock:
             frame, preview_error, camera_health = handle.perception.preview(
                 camera_id=handle.camera_id
             )
-            image_data_url = None
+        image_data_url = None
             if frame is not None:
                 try:
                     import cv2
@@ -437,7 +438,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         }
 
     @app.get("/api/v1/robots/{robot_id}/calibration")
-    async def calibration_status(robot_id: str,
+    def calibration_status(robot_id: str,
                                  operator: str = Header(alias="X-RG-Operator-ID"),
                                  gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -446,7 +447,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.calibration_store is None or handle.camera_id is None:
             return {"available": False, "reason": "calibration_store_not_configured"}
         try:
-            with handle.lock:
+            with handle.perception_lock:
                 artifact = handle.calibration_store.load_current(handle.camera_id)
                 versions = handle.calibration_store.versions(handle.camera_id)
             return {
@@ -473,12 +474,12 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "versions": versions,
             }
         except CalibrationError as exc:
-            with handle.lock:
+            with handle.perception_lock:
                 versions = handle.calibration_store.versions(handle.camera_id)
             return {"available": False, "reason": str(exc), "versions": versions}
 
     @app.post("/api/v1/robots/{robot_id}/calibration/fit-planar")
-    async def fit_planar_calibration(robot_id: str, payload: PlanarCalibrationRequest,
+    def fit_planar_calibration(robot_id: str, payload: PlanarCalibrationRequest,
                                      operator: str = Header(alias="X-RG-Operator-ID"),
                                      gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -489,7 +490,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.perception is None:
             raise HTTPException(status_code=409, detail="a camera/perception service must be registered for calibration")
         try:
-            with handle.lock:
+            with handle.perception_lock:
                 camera = handle.perception.camera
                 if not camera.is_open():
                     raise CalibrationError("camera source is not open")
@@ -552,7 +553,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/calibration/approve")
-    async def approve_calibration(robot_id: str,
+    def approve_calibration(robot_id: str,
                                   operator: str = Header(alias="X-RG-Operator-ID"),
                                   gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
@@ -561,7 +562,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
-            with handle.lock:
+            with handle.perception_lock:
                 current = handle.calibration_store.load_current(handle.camera_id)
                 if current.approved:
                     # Approval is idempotent. A client retry after a lost
