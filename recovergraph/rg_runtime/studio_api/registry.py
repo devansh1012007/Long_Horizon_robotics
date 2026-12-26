@@ -29,6 +29,7 @@ class StudioRegistryError(RuntimeError):
 @dataclass
 class RobotStudioHandle:
     runtime: LocalRobotRuntime
+    authorized_user_ids: frozenset[str]
     perception: PerceptionService | None = None
     calibration_store: CalibrationStore | None = None
     camera_id: str | None = None
@@ -44,7 +45,19 @@ class RobotStudioHandle:
         return self.runtime.profile.robot.id
 
     def active_lease(self) -> ControlLease | None:
-        return self.lease_manager.active(self.robot_id)
+        with self.lock:
+            lease = self.lease_manager.active(self.robot_id)
+            if lease is None and self.armed_session_id is not None:
+                # Expiry revokes the web session immediately. An already
+                # completed bounded segment returns to IDLE; an ARMED state
+                # is disarmed before a new operator may acquire control.
+                if self.runtime.state_machine.state.value == "armed":
+                    try:
+                        self.runtime.disarm()
+                    except Exception:
+                        pass
+                self.armed_session_id = None
+            return lease
 
     def _load_kinematics(self) -> None:
         profile = self.runtime.profile
@@ -234,14 +247,24 @@ class RobotStudioRegistry:
         perception: PerceptionService | None = None,
         calibration_store: CalibrationStore | None = None,
         camera_id: str | None = None,
+        authorized_user_ids: set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> RobotStudioHandle:
         if not isinstance(runtime, LocalRobotRuntime):
             raise TypeError("runtime must be a LocalRobotRuntime")
         robot_id = runtime.profile.robot.id
         if not robot_id or not robot_id.strip():
             raise ValueError("runtime profile has no robot ID")
+        if not authorized_user_ids:
+            raise ValueError("authorized_user_ids must include at least one trusted application user ID")
+        allowed_users = frozenset(
+            value.strip() for value in authorized_user_ids
+            if isinstance(value, str) and value.strip()
+        )
+        if not allowed_users:
+            raise ValueError("authorized_user_ids must include non-empty user IDs")
         handle = RobotStudioHandle(
             runtime=runtime,
+            authorized_user_ids=allowed_users,
             perception=perception,
             calibration_store=calibration_store,
             camera_id=camera_id or (
@@ -272,16 +295,20 @@ class RobotStudioRegistry:
             handle.armed_session_id = None
             handle.runtime.disconnect()
 
-    def get(self, robot_id: str) -> RobotStudioHandle:
+    def get(self, robot_id: str, user_id: str) -> RobotStudioHandle:
         with self._lock:
             handle = self._handles.get(robot_id)
-        if handle is None:
-            raise KeyError(f"robot {robot_id!r} is not registered on this local runtime")
+        if handle is None or user_id not in handle.authorized_user_ids:
+            # Do not reveal whether another tenant owns this robot.
+            raise KeyError(f"robot {robot_id!r} is not available to this operator")
         return handle
 
-    def list(self) -> list[dict]:
+    def list(self, user_id: str) -> list[dict]:
         with self._lock:
-            handles = list(self._handles.values())
+            handles = [
+                handle for handle in self._handles.values()
+                if user_id in handle.authorized_user_ids
+            ]
         return [handle.detail() for handle in handles]
 
     def __len__(self) -> int:
