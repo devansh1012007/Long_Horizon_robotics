@@ -40,6 +40,7 @@ class FakeAdapter(RobotAdapter):
         self.position = 0.0
         self.stop_count = 0
         self.commands = []
+        self.gripper_state = "open"
 
     def connect(self, profile):
         self.connected = True
@@ -70,7 +71,7 @@ class FakeAdapter(RobotAdapter):
                     velocity=0.0 if self.feedback else None,
                 )
             ] if self.connected else [],
-            gripper=GripperReading(state="open"),
+            gripper=GripperReading(state=self.gripper_state),
             timestamp=time.time(),
         )
 
@@ -611,6 +612,8 @@ class TestCameraAndCalibration:
 class FakeVerifiedTrack:
     def __init__(self, z, *, confidence=0.98, track_id="red-0"):
         self.track_id = track_id
+        self.class_name = "red_cube"
+        self.visible = True
         self.position = (0.10, 0.0, z)
         self.orientation = (0.0, 0.0, 0.0)
         self.confidence = confidence
@@ -646,20 +649,30 @@ class FakePersistedObservation:
 
 
 class FakeTaskPerception:
-    def __init__(self, observations):
+    def __init__(self, observations, *, after_observation=None):
         self.observations = list(observations)
         self.last = self.observations[-1]
+        self.calls = 0
+        self.after_observation = after_observation
 
     def observe(self):
         if self.observations:
             self.last = self.observations.pop(0)
+        self.calls += 1
+        if self.after_observation is not None:
+            self.after_observation(self.calls)
         return self.last
 
 
 def make_manipulation_fixture(observations):
     client, adapter, registry = make_client()
     handle = registry.get("studio-test-arm", "operator-a")
-    perception = FakeTaskPerception(observations)
+    def after_observation(call_number):
+        if call_number >= 2:
+            adapter.gripper_state = "holding"
+
+    perception = FakeTaskPerception(
+        observations, after_observation=after_observation)
     handle.perception = perception
     handle.manipulation_manager = ManipulationTaskManager(
         handle.runtime,
@@ -706,7 +719,7 @@ def make_pick_task_payload(*, recovery_trajectories=None):
                 "id": "pick-red",
                 "skill": "pick",
                 "args": {"obj": "red_cube"},
-                "pre": ["reachable(red_cube)"],
+                "pre": ["reachable(red_cube)", "gripper_empty"],
                 "eff": ["holding(red_cube)"],
             }],
             "depends_on": [],
