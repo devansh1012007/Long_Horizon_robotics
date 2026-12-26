@@ -388,6 +388,14 @@ class LocalRobotRuntime:
             for entry in self.ledger.entries[start_index:]:
                 handle.write(entry.to_json() + "\n")
 
+    def persist_ledger_entries(self, start_index: int) -> None:
+        """Persist ledger entries appended from start_index onward."""
+        if isinstance(start_index, bool) or not isinstance(start_index, int):
+            raise ValueError("start_index must be an integer")
+        if start_index < 0 or start_index > len(self.ledger.entries):
+            raise ValueError("start_index is outside the current ledger")
+        self._persist_ledger_slice(start_index)
+
     def disarm(self) -> None:
         if self.state_machine.state is not ExecutionState.ARMED:
             return
