@@ -18,6 +18,8 @@ from pathlib import Path
 
 from rg_robot.interfaces.robot_adapter import (
     CommandAck,
+    GripperCommand,
+    HardwareLedgerEntry,
     RobotAdapter,
     StopMode,
 )
@@ -399,6 +401,162 @@ class LocalRobotRuntime:
             final_ack=final_ack,
             safety_verdict=verdict.to_dict(),
         )
+
+    def execute_gripper_command(
+        self,
+        command: GripperCommand,
+        *,
+        operator_id: str,
+        cancel_event=None,
+        motion_guard=None,
+    ) -> dict:
+        """Execute one profile-bounded gripper command under the runtime lock.
+
+        This is intentionally a single operator-approved command, not an
+        automated grasp loop. The adapter must advertise gripper capability
+        and return current gripper telemetry for subsequent effect verification.
+        """
+        with self._execution_lock:
+            self._require_connected()
+            self._require_fresh_telemetry()
+            if self.state_machine.state is not ExecutionState.ARMED:
+                raise RuntimeStateError("gripper command requires an armed runtime")
+            if not isinstance(command, GripperCommand):
+                raise TypeError("command must be a GripperCommand")
+            if not isinstance(operator_id, str) or not operator_id.strip():
+                raise RuntimeInterlockError("operator_id is required")
+            if self.ledger_path is None:
+                raise RuntimeInterlockError(
+                    "durable execution ledger_path is required before manipulation")
+
+            capabilities = self.adapter.get_capabilities()
+            capabilities.require("gripper")
+            spec = self.profile.gripper
+            if spec is None:
+                raise RuntimeInterlockError("robot profile has no validated gripper specification")
+            if command.force is not None:
+                raise RuntimeInterlockError(
+                    "force commands are disabled until a validated gripper force limit is configured")
+            if command.width is not None and command.open is not None:
+                raise RuntimeInterlockError(
+                    "gripper command must specify width or open/close, not both")
+            if command.width is None:
+                if not isinstance(command.open, bool):
+                    raise RuntimeInterlockError("gripper command must specify width or open/close")
+                width = spec.max_width if command.open else spec.min_width
+            else:
+                width = float(command.width)
+            if not math.isfinite(width) or not spec.min_width <= width <= spec.max_width:
+                raise RuntimeInterlockError(
+                    f"gripper width must be within [{spec.min_width:.4f}, {spec.max_width:.4f}] m")
+            normalized = GripperCommand(width=width)
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeInterlockError("gripper command cancelled before motion")
+            if motion_guard is not None:
+                motion_guard()
+
+            state = self.adapter.get_robot_state()
+            if state.fault_active or state.emergency_stop:
+                raise RuntimeInterlockError("device fault or physical emergency stop blocks gripper motion")
+
+            execution_id = self.ledger.new_execution_id()
+            start_index = len(self.ledger.entries)
+            environment = self.environment
+
+            def record(stage: LedgerStage, **kwargs) -> None:
+                self.ledger.record(HardwareLedgerEntry(
+                    execution_id=execution_id,
+                    step_id="gripper-command",
+                    robot_id=self.profile.robot.id,
+                    skill="gripper_command",
+                    environment=environment,
+                    stage=stage,
+                    **kwargs,
+                ))
+
+            record(
+                LedgerStage.PLANNED,
+                planned_target={"width_m": width},
+            )
+            record(LedgerStage.ACCEPTED, planned_target={"width_m": width})
+            # A writable durable ledger is required before sending the
+            # actuator command; failed persistence therefore prevents motion.
+            self._persist_ledger_slice(start_index)
+            persisted_index = len(self.ledger.entries)
+            self.state_machine.transition(
+                ExecutionState.EXECUTING, "operator-approved gripper command")
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeInterlockError("gripper command cancelled before adapter call")
+                if motion_guard is not None:
+                    motion_guard()
+                record(
+                    LedgerStage.COMMAND_SENT,
+                    planned_target={"width_m": width},
+                    command_id=None,
+                )
+                self._persist_ledger_slice(persisted_index)
+                persisted_index = len(self.ledger.entries)
+
+                ack = self.adapter.command_gripper(normalized)
+                if not ack.accepted or not ack.command_id:
+                    raise RuntimeInterlockError(
+                        f"gripper command was not accepted: {ack.reason or ack.status}")
+                record(
+                    LedgerStage.DRIVER_ACKED,
+                    planned_target={"width_m": width},
+                    command_id=ack.command_id,
+                    adapter_status=ack.status,
+                )
+                self._persist_ledger_slice(persisted_index)
+                persisted_index = len(self.ledger.entries)
+
+                measured = self.adapter.get_robot_state()
+                gripper = measured.gripper
+                if gripper is not None and (
+                    gripper.measured_width is not None
+                    or (isinstance(gripper.state, str) and gripper.state.lower() != "unknown")
+                ):
+                    record(
+                        LedgerStage.MEASURED,
+                        planned_target={"width_m": width},
+                        command_id=ack.command_id,
+                        adapter_status=f"gripper_state:{gripper.state}",
+                    )
+                    self._persist_ledger_slice(persisted_index)
+                    persisted_index = len(self.ledger.entries)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeInterlockError("gripper command cancelled by operator stop")
+                if motion_guard is not None:
+                    motion_guard()
+                self.state_machine.transition(
+                    ExecutionState.IDLE, "gripper command acknowledged")
+            except Exception as exc:
+                try:
+                    self.adapter.stop(StopMode.HOLD)
+                except Exception:
+                    pass
+                if self.state_machine.state is ExecutionState.EXECUTING:
+                    self.state_machine.transition(
+                        ExecutionState.FAULTED, f"gripper command aborted: {exc}")
+                record(
+                    LedgerStage.COMMAND_SENT,
+                    planned_target={"width_m": width},
+                    failure_reason=str(exc),
+                )
+                self._persist_ledger_slice(persisted_index)
+                raise
+
+            return {
+                "execution_id": execution_id,
+                "environment": environment,
+                "command_id": ack.command_id,
+                "width_m": width,
+                "gripper_state": gripper.state if gripper is not None else None,
+                "measured_width_m": gripper.measured_width if gripper is not None else None,
+                "acknowledged": True,
+            }
 
     def _record(
         self,
