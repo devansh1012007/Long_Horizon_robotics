@@ -247,7 +247,9 @@ class ManipulationTaskManager:
             )
             if not close_command:
                 raise ManipulationTaskError("pick step must close the configured gripper")
-        if subgoal.skill == "place" and object_class and "gripper_empty" in subgoal.eff:
+        if subgoal.skill == "place" and object_class:
+            if "gripper_empty" not in subgoal.eff:
+                raise ManipulationTaskError("place subgoal must declare gripper_empty in its effects")
             if predicate != "object_at_pose":
                 raise ManipulationTaskError("place verification must use the object_at_pose predicate")
             if gripper_command is None:
@@ -712,8 +714,15 @@ class ManipulationTaskManager:
                 raise RuntimeStateError(
                     "verified task motion requires runtime IDLE; clear faults locally before continuing")
             self._validate_start_state(trajectory)
+            if gripper_command is not None:
+                if self.runtime.profile.gripper is None:
+                    raise RuntimeInterlockError("robot profile has no gripper specification")
+                if not self.runtime.adapter.get_capabilities().gripper:
+                    raise RuntimeInterlockError("selected adapter does not declare gripper capability")
             pre, scene = self._capture()
             self._check_preconditions(run.graph.subgoal(step_id), pre)
+            if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
+                scene.held = plan.expected_effect.object_id
             if self._cancel_event.is_set():
                 step_state.status = "blocked"
                 step_state.last_outcome = {
