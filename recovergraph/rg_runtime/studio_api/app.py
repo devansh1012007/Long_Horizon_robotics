@@ -206,6 +206,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
             # Reconcile expiry with the runtime's armed state before allowing
             # a new operator to become the single lease holder.
             handle.active_lease()
