@@ -67,6 +67,8 @@ export default function RobotStudioApp() {
     ? selected.lease.session_id
     : null;
 
+  const shouldPreviewCamera = tab === "overview" || tab === "control" || tab === "calibration";
+
   useEffect(() => { selectedIdRef.current = selectedRobotId; }, [selectedRobotId]);
   useEffect(() => { sessionIdRef.current = ownLeaseSession; }, [ownLeaseSession]);
 
@@ -156,7 +158,7 @@ export default function RobotStudioApp() {
   useEffect(() => {
     setCamera(null);
     setCalibration(null);
-    if (!selectedRobotId) return;
+    if (!selectedRobotId || !shouldPreviewCamera) return;
     void loadCamera(selectedRobotId);
     void loadCalibration(selectedRobotId);
     const cameraTimer = window.setInterval(() => {
@@ -174,7 +176,7 @@ export default function RobotStudioApp() {
       window.clearInterval(cameraTimer);
       window.clearInterval(calibrationTimer);
     };
-  }, [selectedRobotId, loadCamera, loadCalibration, tab]);
+  }, [selectedRobotId, loadCamera, loadCalibration, shouldPreviewCamera]);
 
   useEffect(() => {
     if (!selectedRobotId || !ownLeaseSession) return;
