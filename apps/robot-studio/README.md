@@ -15,7 +15,8 @@ console at `/`, but reuses its authenticated user session.
   viewer, joint telemetry and safety interlocks.
 - Interactive orbit/zoom views of forward-kinematic joint frames and profile
   workspace bounds.
-- Camera snapshot and perception health panel. Missing or stale frames are
+- Calibration/freshness-gated live camera preview. Preview polling does not run
+  detection or write the observation archive; missing or stale frames are
   explicitly shown as unavailable/frozen; no sample image is substituted.
 - Planar tabletop calibration wizard: measured pixel/workspace point pairs,
   RMS result, pending artifact and a separate operator-approval action.
