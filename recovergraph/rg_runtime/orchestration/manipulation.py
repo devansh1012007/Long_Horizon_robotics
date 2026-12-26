@@ -777,7 +777,7 @@ class ManipulationTaskManager:
                 )
                 gripper_result = None
                 if gripper_command is not None:
-                    if self._cancel_event.is_set():
+                    if cancel_token.is_set():
                         raise RuntimeInterlockError("operator stop requested before gripper action")
                     if motion_guard is not None:
                         motion_guard()
@@ -785,7 +785,7 @@ class ManipulationTaskManager:
                     gripper_result = self.runtime.execute_gripper_command(
                         gripper_command,
                         operator_id=owner_id,
-                        cancel_event=self._cancel_event,
+                        cancel_event=cancel_token,
                         motion_guard=motion_guard,
                     )
             except Exception as exc:
