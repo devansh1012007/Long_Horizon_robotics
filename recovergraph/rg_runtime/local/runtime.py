@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 import threading
 import uuid
@@ -582,6 +583,8 @@ class LocalRobotRuntime:
         with self.ledger_path.open("a", encoding="utf-8") as handle:
             for entry in self.ledger.entries[start_index:]:
                 handle.write(entry.to_json() + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def persist_ledger_entries(self, start_index: int) -> None:
         """Persist ledger entries appended from start_index onward."""
