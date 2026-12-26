@@ -148,6 +148,7 @@ export type CalibrationStatus = {
   camera_id?: string;
   version?: number;
   approved?: boolean;
+  active_for_runtime?: boolean;
   approved_by?: string | null;
   created_at?: number;
   image_width?: number;
