@@ -30,6 +30,8 @@ class ExpectedEffect:
     target_pose: tuple = (0.0, 0.0, 0.0, 0.0)   # (x, y, z, yaw)
     tolerance_m: float = 0.02
     lift_height_m: float = 0.05        # min z for "lifted"
+    class_name: str | None = None      # detector class must match expected object
+    require_gripper_holding: bool = False  # pick effect also needs gripper evidence
 
 
 @dataclass
@@ -65,6 +67,7 @@ def verify_observation(
     *,
     min_confidence: float = 0.90,
     future_tolerance_s: float = 0.10,
+    gripper_state: str | None = None,
 ) -> EffectVerification:
     """Verify an expected effect using a fresh, confidently tracked object.
 
@@ -92,6 +95,14 @@ def verify_observation(
             delta_m=None, divergence=None, confidence=0.0,
             fault_hypotheses=["f_perception"],
             reason="target_track_not_found",
+        )
+
+    if expected.class_name and getattr(target, "class_name", None) != expected.class_name:
+        return EffectVerification(
+            matched=False, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=0.0,
+            fault_hypotheses=["f_perception"],
+            reason="target_class_mismatch",
         )
 
     confidence = float(target.confidence)
@@ -158,6 +169,10 @@ def verify_observation(
     else:
         raise ValueError(f"unknown predicate {expected.predicate!r}")
 
+    gripper_ok = (
+        not expected.require_gripper_holding
+        or (isinstance(gripper_state, str) and gripper_state.lower() == "holding")
+    )
     reason = None
     if age > max_observation_age_s:
         reason = "stale_observation"
@@ -167,10 +182,13 @@ def verify_observation(
         hypotheses.append("f_perception")
     elif not predicate_match:
         reason = "expected_predicate_not_satisfied"
+    elif not gripper_ok:
+        reason = "gripper_does_not_report_holding"
+        hypotheses.append("f_miss")
 
     hypotheses = [h for h in hypotheses if h in FAULTS or h == "stale_perception"]
     verified = bool(predicate_match and confidence >= min_confidence
-                    and age <= max_observation_age_s)
+                    and age <= max_observation_age_s and gripper_ok)
     return EffectVerification(
         matched=True,
         verified=verified,
