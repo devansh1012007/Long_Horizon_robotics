@@ -72,8 +72,24 @@ async function proxy(req: Request, context: Context) {
   }
 
   const jogEndpoint = method === "POST" && segments[segments.length - 1] === "jog-step";
-  const rateKey = jogEndpoint ? "jog" : method === "GET" ? "read" : "mutation";
-  const rateRule = method === "GET" || jogEndpoint ? RULES.read : RULES.heavy;
+  const readEndpoint = segments.length === 1
+    ? "registry"
+    : segments.length === 2
+      ? "robot-detail"
+      : segments[2] ?? "other";
+  const rateKey = jogEndpoint
+    ? "jog"
+    : method === "GET"
+      ? `read:${readEndpoint}`
+      : "mutation";
+  // Hold-to-run sends short bounded slices at a few requests per second.
+  // Give that single endpoint a dedicated 8 req/s bucket; normal control
+  // mutations remain at the stricter 60 req/min limit.
+  const rateRule = jogEndpoint
+    ? { capacity: 360, refillPerSec: 8 }
+    : method === "GET"
+      ? RULES.read
+      : RULES.heavy;
   const limit = rateLimit(
     `robot-studio:${user.id}:${rateKey}`,
     rateRule,
