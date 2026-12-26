@@ -203,6 +203,11 @@ class ManipulationTaskManager:
                 subgoal.skill == "pick" and object_class
                 and f"holding({object_class})" in subgoal.eff
             ),
+            required_gripper_state=(
+                "open"
+                if subgoal.skill == "place" and "gripper_empty" in subgoal.eff
+                else None
+            ),
         )
         gripper_raw = raw.get("gripper_command")
         gripper_command = None
@@ -241,9 +246,9 @@ class ManipulationTaskManager:
             )
             if not close_command:
                 raise ManipulationTaskError("pick step must close the configured gripper")
-        if subgoal.skill == "place" and object_class and (
-            f"gripper_empty" in subgoal.eff
-        ):
+        if subgoal.skill == "place" and object_class and "gripper_empty" in subgoal.eff:
+            if predicate != "object_at_pose":
+                raise ManipulationTaskError("place verification must use the object_at_pose predicate")
             if gripper_command is None:
                 raise ManipulationTaskError("place step requires an explicit gripper open command")
             open_command = (
@@ -515,7 +520,6 @@ class ManipulationTaskManager:
                 f"trajectory start state differs from current joint state by {error:.4f} rad "
                 f"(allowed {self.start_state_tolerance_rad:.4f})")
 
-    @staticmethod
     @staticmethod
     def _evidence(pre, post, verification, target_object_id: str) -> dict:
         evidence: dict[str, bool] = {}
