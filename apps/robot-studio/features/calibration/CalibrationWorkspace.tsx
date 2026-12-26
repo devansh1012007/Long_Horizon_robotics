@@ -204,7 +204,7 @@ export function CalibrationWorkspace({
               </p>
               <button
                 type="button"
-                disabled={busy || !calibration.homography_rms_m || calibration.homography_rms_m > 0.005}
+                disabled={busy || calibration.homography_rms_m == null || calibration.homography_rms_m > 0.005}
                 onClick={() => void onApprove()}
                 className="inline-flex items-center gap-2 rounded-md border border-amber-400/50 px-3 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-400/10 disabled:cursor-not-allowed disabled:opacity-40"
               >
