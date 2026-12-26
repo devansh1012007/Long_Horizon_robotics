@@ -90,20 +90,22 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added operator navigation for Overview, Robots, Live Control, Calibration, Tasks, Automation, Executions, Recovery History, Device Settings and System Operations.
 - [x] Added owner/allow-list scoped robot registry; runtimes must be explicitly registered with trusted RecoverGraph user IDs.
 - [x] Added a FastAPI local gateway bound to `127.0.0.1`, with a high-entropy shared secret, server-side authenticated operator ID and no browser-visible gateway credential.
-- [x] Added a same-origin Next.js proxy that uses the existing application session, requires exact same-origin JSON mutations, and rejects non-loopback runtime URLs.
+- [x] Added a same-origin Next.js proxy that uses the existing application session, requires exact same-origin JSON mutations, rejects non-loopback upstreams and redirects, streams mutation bodies with a 64 KiB cap, and separates read/jog/normal-mutation rate buckets.
 - [x] Added live robot profile, adapter capability, fault, connection, telemetry and commissioning inspection. Missing device state is shown as missing.
-- [x] Added a display-only live camera preview with freshness/quality/registered-camera-identity checks; it can show the camera before initial calibration. Preview polling does not run detections or write the observation archive. Motion review remains calibration-gated and persisted.
+- [x] Added a display-only live camera preview with freshness/quality/registered-camera-identity checks; it can show the camera before initial calibration. Preview polling does not run detections or write the observation archive; large frames are downscaled before transport. Motion review remains calibration-gated and persisted.
 - [x] Added planar tabletop calibration workflow with measured pixel/workspace correspondence inputs, immutable pending fit, RMS display and separate operator approval. Resolution changes create a new version without deleting history.
 - [x] Added interactive articulated FK view with orbit/zoom and view presets; positions are computed from the selected profile's URDF and joint order. Workspace bounds are shown.
 - [x] Distinguished measured joint feedback from commanded setpoints throughout telemetry and viewer state. No open-loop physical jog without measured feedback.
 - [x] Added single-operator lease acquisition, periodic heartbeat, ownership checks, revalidation under the per-robot lock, expiry cleanup and lease release. Expired armed state is reconciled before a new operator can acquire; session IDs use 128-bit randomness.
+- [x] Moved blocking FastAPI adapter/camera endpoints to synchronous thread-pool handlers; camera uses a separate lock so preview work cannot occupy the robot-control lock.
 - [x] Added explicit arming acknowledgement and bounded 120 ms hold-to-run joint jog slices that pass LocalRobotRuntime and the independent safety supervisor.
 - [x] Added stop on pointer release/cancel, visibility/focus loss and page exit. A separate software-stop action remains available.
 - [x] Added server-side future-telemetry, joint-order, profile limit, velocity, stale perception, camera calibration and hardware fault gates by reusing existing runtime/supervisor code.
 - [x] Added API tests for authentication, tenant isolation, exclusive leases, expiry handoff, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval-versus-activation.
 - [x] Added preview tests proving display captures do not invoke the detector, mutate tracker state or persist observations.
 - [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
-- [ ] CI verification — pending on the M4 pull request.
+- [x] CI passed on commit `f9edb3fd6daf8f2cd1ba779d91c4aef7c162fdb2`, workflow `51925110138`: engine/research pytest, dashboard production build, native ESP32 protocol + PlatformIO firmware build, engine/dashboard container builds, and GHCR Compose config validation.
+- [ ] CI rerun after this progress-document update — pending.
 - [ ] Physical camera, articulated arm, e-stop and ESP32 teleoperation validation — not performed.
 
 ### M4 hardware and feature boundary
