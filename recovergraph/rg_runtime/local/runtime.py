@@ -419,8 +419,11 @@ class LocalRobotRuntime:
         with self._execution_lock:
             self._require_connected()
             self._require_fresh_telemetry()
-            if self.state_machine.state is not ExecutionState.ARMED:
-                raise RuntimeStateError("gripper command requires an armed runtime")
+            if self.state_machine.state not in (
+                ExecutionState.IDLE, ExecutionState.ARMED
+            ):
+                raise RuntimeStateError(
+                    f"gripper command requires IDLE or ARMED, got {self.state_machine.state.value}")
             if not isinstance(command, GripperCommand):
                 raise TypeError("command must be a GripperCommand")
             if not isinstance(operator_id, str) or not operator_id.strip():
@@ -459,6 +462,14 @@ class LocalRobotRuntime:
             state = self.adapter.get_robot_state()
             if state.fault_active or state.emergency_stop:
                 raise RuntimeInterlockError("device fault or physical emergency stop blocks gripper motion")
+
+            # Re-arm while holding the execution lock, only after cancellation,
+            # lease and device checks. This prevents a stop from being followed
+            # by a late arm transition from the task manager.
+            if self.state_machine.state is ExecutionState.IDLE:
+                self.arm(operator_id, explicit_confirmation=True)
+            elif self.state_machine.state is not ExecutionState.ARMED:
+                raise RuntimeStateError("runtime left ARMED before gripper command")
 
             execution_id = self.ledger.new_execution_id()
             start_index = len(self.ledger.entries)
