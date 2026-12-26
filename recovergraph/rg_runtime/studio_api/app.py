@@ -405,21 +405,21 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 camera_id=handle.camera_id
             )
         image_data_url = None
-            if frame is not None:
-                try:
-                    import cv2
-                    bgr = cv2.cvtColor(frame.image, cv2.COLOR_RGB2BGR)
-                    ok, encoded = cv2.imencode(
-                        ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82]
-                    )
-                    if ok:
-                        image_data_url = "data:image/jpeg;base64," + base64.b64encode(
-                            encoded.tobytes()
-                        ).decode("ascii")
-                    else:
-                        preview_error = "camera_frame_encoding_failed"
-                except Exception:
-                    preview_error = "camera_frame_encoding_unavailable"
+        if frame is not None:
+            try:
+                import cv2
+                bgr = cv2.cvtColor(frame.image, cv2.COLOR_RGB2BGR)
+                ok, encoded = cv2.imencode(
+                    ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82]
+                )
+                if ok:
+                    image_data_url = "data:image/jpeg;base64," + base64.b64encode(
+                        encoded.tobytes()
+                    ).decode("ascii")
+                else:
+                    preview_error = "camera_frame_encoding_failed"
+            except Exception:
+                preview_error = "camera_frame_encoding_unavailable"
         available = frame is not None and image_data_url is not None
         return {
             "available": available,
