@@ -1,4 +1,5 @@
 """Robot Studio local gateway, authentication, lease and jog API tests."""
+import math
 import time
 
 from fastapi.testclient import TestClient
@@ -252,7 +253,7 @@ class TestRobotRegistryAndLease:
         )
         assert moved.status_code == 200
         assert moved.json()["accepted"] is True
-        assert adapter.position == 0.01
+        assert math.isclose(adapter.position, 0.01, rel_tol=0.0, abs_tol=1e-12)
         assert len(adapter.commands) == 1
 
     def test_jog_cannot_exceed_profile_joint_limit(self):
