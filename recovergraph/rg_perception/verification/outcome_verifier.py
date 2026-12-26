@@ -53,54 +53,132 @@ class EffectVerification:
             "confidence": self.confidence,
             "fault_hypotheses": self.fault_hypotheses,
             "observation_age_s": self.observation_age_s,
+            "reason": self.reason,
         }
 
 
-def verify_observation(expected: ExpectedEffect, tracks: list,
-                       now: float, max_observation_age_s: float = 0.5,
-                       ) -> EffectVerification:
-    """Compare confirmed tracks against one action's expected effect."""
-    target = next((t for t in tracks if t.track_id == expected.object_id),
-                  None)
+def verify_observation(
+    expected: ExpectedEffect,
+    tracks: list,
+    now: float,
+    max_observation_age_s: float = 0.5,
+    *,
+    min_confidence: float = 0.90,
+    future_tolerance_s: float = 0.10,
+) -> EffectVerification:
+    """Verify an expected effect using a fresh, confidently tracked object.
+
+    A visually matching pose is insufficient by itself: the independent
+    observation must also be within its age bound and meet the confidence
+    threshold. Future-dated tracker updates are rejected rather than clamped.
+    """
+    for name, value in (
+        ("now", now),
+        ("max_observation_age_s", max_observation_age_s),
+        ("min_confidence", min_confidence),
+        ("future_tolerance_s", future_tolerance_s),
+    ):
+        if not math.isfinite(float(value)):
+            raise ValueError(f"{name} must be finite")
+    if max_observation_age_s <= 0 or future_tolerance_s < 0:
+        raise ValueError("observation age limits must be positive")
+    if not 0.5 <= min_confidence <= 1.0:
+        raise ValueError("min_confidence must be in [0.5, 1]")
+
+    target = next((t for t in tracks if t.track_id == expected.object_id), None)
     if target is None:
-        # §9.3 mapping: the object vanished or was never detected.
         return EffectVerification(
             matched=False, verified=False, observed_pose=None,
             delta_m=None, divergence=None, confidence=0.0,
-            fault_hypotheses=["f_perception", "f_collision"])
+            fault_hypotheses=["f_perception"],
+            reason="target_track_not_found",
+        )
 
-    age = max(0.0, now - target.last_seen)
-    observed = (float(target.position[0]), float(target.position[1]),
-                float(target.position[2]),
-                float(target.orientation[2]) if len(target.orientation) >= 3
-                else 0.0)
+    confidence = float(target.confidence)
+    last_seen = float(target.last_seen)
+    if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=0.0,
+            fault_hypotheses=["f_perception"],
+            reason="invalid_track_confidence",
+        )
+    if not math.isfinite(last_seen):
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=confidence,
+            fault_hypotheses=["f_perception", "stale_perception"],
+            reason="invalid_track_timestamp",
+        )
+
+    raw_age = float(now) - last_seen
+    if raw_age < -future_tolerance_s:
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=confidence,
+            fault_hypotheses=["f_perception", "stale_perception"],
+            observation_age_s=raw_age,
+            reason="future_dated_track",
+        )
+    age = max(0.0, raw_age)
+
+    position = np.asarray(target.position, dtype=float)
+    orientation = np.asarray(target.orientation, dtype=float)
+    if position.shape != (3,) or not np.all(np.isfinite(position)):
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=confidence,
+            fault_hypotheses=["f_perception"],
+            observation_age_s=age,
+            reason="invalid_track_position",
+        )
+    yaw = float(orientation[2]) if orientation.size >= 3 else 0.0
+    if not math.isfinite(yaw):
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None, confidence=confidence,
+            fault_hypotheses=["f_perception"],
+            observation_age_s=age,
+            reason="invalid_track_orientation",
+        )
+    observed = tuple(float(v) for v in (*position, yaw))
     cov = np.array([1e-4, 1e-4, 2e-4, 1e-2])
     divergence = mahalanobis(expected.target_pose, observed, cov)
 
     if expected.predicate == "object_lifted":
-        verified = observed[2] >= expected.lift_height_m
-        hypotheses = [] if verified else ["f_miss", "f_slip"]
+        predicate_match = observed[2] >= expected.lift_height_m
+        delta = float(np.linalg.norm(
+            np.asarray(observed[:3]) - np.asarray(expected.target_pose[:3])))
+        hypotheses = [] if predicate_match else ["f_miss", "f_slip"]
     elif expected.predicate == "object_at_pose":
         delta = float(np.linalg.norm(
-            np.array(observed[:3]) - np.array(expected.target_pose[:3])))
-        verified = delta <= expected.tolerance_m
-        hypotheses = [] if verified else ["f_pose", "f_slip"]
+            np.asarray(observed[:3]) - np.asarray(expected.target_pose[:3])))
+        predicate_match = delta <= expected.tolerance_m
+        hypotheses = [] if predicate_match else ["f_pose", "f_slip"]
     else:
         raise ValueError(f"unknown predicate {expected.predicate!r}")
 
+    reason = None
     if age > max_observation_age_s:
-        hypotheses = hypotheses + ["stale_perception"]
+        reason = "stale_observation"
+        hypotheses.append("stale_perception")
+    elif confidence < min_confidence:
+        reason = "track_confidence_below_threshold"
+        hypotheses.append("f_perception")
+    elif not predicate_match:
+        reason = "expected_predicate_not_satisfied"
 
-    # Only labels from the rg_core fault vocabulary survive into the
-    # Bayes diagnoser; unknown labels are reported for the operator.
-    hypotheses = [h for h in hypotheses
-                  if h in FAULTS or h == "stale_perception"]
+    hypotheses = [h for h in hypotheses if h in FAULTS or h == "stale_perception"]
+    verified = bool(predicate_match and confidence >= min_confidence
+                    and age <= max_observation_age_s)
     return EffectVerification(
-        matched=True, verified=verified, observed_pose=observed,
-        delta_m=(float(np.linalg.norm(
-            np.array(observed[:3]) - np.array(expected.target_pose[:3])))
-            if expected.target_pose else None),
-        divergence=divergence,
-        confidence=float(target.confidence),
+        matched=True,
+        verified=verified,
+        observed_pose=observed,
+        delta_m=delta,
+        divergence=float(divergence),
+        confidence=confidence,
         fault_hypotheses=hypotheses,
-        observation_age_s=age)
+        observation_age_s=age,
+        reason=reason,
+    )
