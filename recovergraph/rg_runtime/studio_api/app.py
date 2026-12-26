@@ -210,6 +210,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         lease = require_lease(handle, operator, payload.session_id)
         with handle.lock:
+            lease = require_lease(handle, operator, payload.session_id)
             try:
                 handle.lease_manager.renew(lease, ttl_s=payload.ttl_s)
             except LeaseError as exc:
@@ -225,6 +226,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         lease = require_lease(handle, operator, payload.session_id)
         with handle.lock:
+            lease = require_lease(handle, operator, payload.session_id)
             try:
                 handle.runtime.stop()
             except Exception:
@@ -245,6 +247,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if payload.explicit_confirmation is not True:
             raise HTTPException(status_code=400, detail="explicit arming confirmation is required")
         with handle.lock:
+            require_lease(handle, operator, payload.session_id)
             try:
                 handle.runtime.arm(operator, explicit_confirmation=True)
             except Exception as exc:
@@ -264,6 +267,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=422, detail="direction must be -1 or +1")
         runtime = handle.runtime
         with handle.lock:
+            require_lease(handle, operator, payload.session_id)
             if handle.armed_session_id != payload.session_id:
                 raise HTTPException(status_code=423, detail="explicitly arm the robot before jogging")
             try:
