@@ -813,17 +813,18 @@ class ManipulationTaskManager:
             observation_error = None
             try:
                 post, _post_scene = self._capture()
+                post_device_state = self.runtime.adapter.get_robot_state()
+                post_gripper_state = (
+                    post_device_state.gripper.state
+                    if post_device_state.gripper is not None else None
+                )
                 verification = verify_observation(
                     plan.expected_effect,
                     post.tracks,
                     now=time.time(),
                     max_observation_age_s=self.observation_max_age_s,
                     min_confidence=self.verification_confidence,
-                    gripper_state=(
-                        self.runtime.adapter.get_robot_state().gripper.state
-                        if self.runtime.adapter.get_robot_state().gripper is not None
-                        else None
-                    ),
+                    gripper_state=post_gripper_state,
                 )
             except Exception as exc:
                 observation_error = f"{type(exc).__name__}: {exc}"
@@ -978,17 +979,18 @@ class ManipulationTaskManager:
                     f"revalidate dependencies first: {sorted(predecessors)}")
             observation, _scene = self._capture()
             expected = run.plans[step_id].expected_effect
+            device_state = self.runtime.adapter.get_robot_state()
+            gripper_state = (
+                device_state.gripper.state
+                if device_state.gripper is not None else None
+            )
             verification = verify_observation(
                 expected,
                 observation.tracks,
                 now=time.time(),
                 max_observation_age_s=self.observation_max_age_s,
                 min_confidence=self.verification_confidence,
-                gripper_state=(
-                    self.runtime.adapter.get_robot_state().gripper.state
-                    if self.runtime.adapter.get_robot_state().gripper is not None
-                    else None
-                ),
+                gripper_state=gripper_state,
             )
             state.last_outcome = {
                 "verified": bool(verification.verified),
