@@ -55,6 +55,8 @@ export default function RobotStudioApp() {
   const [mobileNav, setMobileNav] = useState(false);
   const selectedIdRef = useRef<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const robotsRequestInFlightRef = useRef(false);
+  const cameraRequestsInFlightRef = useRef<Set<string>>(new Set());
 
   const selected = useMemo(
     () => robots.find((robot) => robot.robot.id === selectedRobotId) ?? null,
@@ -69,6 +71,8 @@ export default function RobotStudioApp() {
   useEffect(() => { sessionIdRef.current = ownLeaseSession; }, [ownLeaseSession]);
 
   const loadRobots = useCallback(async (quiet = false) => {
+    if (robotsRequestInFlightRef.current) return;
+    robotsRequestInFlightRef.current = true;
     if (!quiet) setRefreshing(true);
     try {
       const sessionResponse = await fetch("/api/auth/me", { cache: "no-store" });
@@ -96,12 +100,15 @@ export default function RobotStudioApp() {
       setServiceError(message);
       if (!quiet) toast.error(message);
     } finally {
+      robotsRequestInFlightRef.current = false;
       setLoading(false);
       setRefreshing(false);
     }
   }, []);
 
   const loadCamera = useCallback(async (robotId: string, quiet = false) => {
+    if (cameraRequestsInFlightRef.current.has(robotId)) return;
+    cameraRequestsInFlightRef.current.add(robotId);
     if (!quiet) setCameraLoading(true);
     try {
       const snapshot = await robotStudioApi.camera(robotId);
@@ -119,6 +126,7 @@ export default function RobotStudioApp() {
         });
       }
     } finally {
+      cameraRequestsInFlightRef.current.delete(robotId);
       if (!quiet) setCameraLoading(false);
     }
   }, []);
@@ -139,7 +147,9 @@ export default function RobotStudioApp() {
 
   useEffect(() => {
     void loadRobots();
-    const timer = window.setInterval(() => void loadRobots(true), 1800);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadRobots(true);
+    }, 1800);
     return () => window.clearInterval(timer);
   }, [loadRobots]);
 
@@ -150,7 +160,10 @@ export default function RobotStudioApp() {
     void loadCamera(selectedRobotId);
     void loadCalibration(selectedRobotId);
     const cameraTimer = window.setInterval(() => {
-      if (selectedIdRef.current === selectedRobotId) void loadCamera(selectedRobotId, true);
+      if (document.visibilityState === "visible"
+          && selectedIdRef.current === selectedRobotId) {
+        void loadCamera(selectedRobotId, true);
+      }
     }, 1200);
     const calibrationTimer = window.setInterval(() => {
       if (selectedIdRef.current === selectedRobotId && tab === "calibration") {
