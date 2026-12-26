@@ -155,6 +155,11 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         with handle.lock:
             lease = handle.active_lease()
+            if lease is not None and lease.user_id != operator:
+                raise HTTPException(
+                    status_code=423,
+                    detail="another operator holds the control lease; ask them to release it before disconnecting",
+                )
             if lease is not None:
                 try:
                     if handle.runtime.state_machine.state.value not in ("faulted", "emergency_stopped"):
