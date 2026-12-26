@@ -12,6 +12,7 @@ from rg_robot.interfaces.robot_adapter import (
 from rg_robot.profiles.robot_profile import RobotProfile
 from rg_perception.calibration import CalibrationStore
 from rg_runtime.local.runtime import LocalRobotRuntime
+from rg_runtime.orchestration import ManipulationTaskManager
 from rg_runtime.studio_api import RobotStudioRegistry, create_app
 from rg_runtime.safety.articulated_supervisor import ArticulatedSafetyVerdict
 
@@ -604,3 +605,252 @@ class TestCameraAndCalibration:
         assert response.status_code == 422
         assert "does not match fresh camera frame" in response.json()["detail"]
         assert registry.get("studio-test-arm", "operator-a").calibration_store.versions("camera-test") == []
+
+
+
+class FakeVerifiedTrack:
+    def __init__(self, z, *, confidence=0.98, track_id="red-0"):
+        self.track_id = track_id
+        self.position = (0.10, 0.0, z)
+        self.orientation = (0.0, 0.0, 0.0)
+        self.confidence = confidence
+        self.last_seen = time.time()
+
+
+class FakePersistedObservation:
+    def __init__(self, *, z, record_id, confidence=0.98):
+        self.camera_available = True
+        self.accepted_frame = True
+        self.reason = None
+        self.persistence_error = None
+        self.observation_record_id = record_id
+        self.tracks = [FakeVerifiedTrack(z, confidence=confidence)]
+        self.detections = [
+            SimpleNamespace(
+                object_id="red-0",
+                position=(0.10, 0.0, z),
+                dimensions=(0.02, 0.02, 0.02),
+            )
+        ]
+        self.usable_for_motion_review = True
+        self._timestamp = time.time()
+
+    def to_safety_scene(self, *, now=None, max_scene_age_s=0.5):
+        return {
+            "camera_id": "test-camera",
+            "frame_id": 1,
+            "timestamp": self._timestamp,
+            "calibration_version": 0,
+            "objects": {},
+        }
+
+
+class FakeTaskPerception:
+    def __init__(self, observations):
+        self.observations = list(observations)
+        self.last = self.observations[-1]
+
+    def observe(self):
+        if self.observations:
+            self.last = self.observations.pop(0)
+        return self.last
+
+
+def make_manipulation_fixture(observations):
+    client, adapter, registry = make_client()
+    handle = registry.get("studio-test-arm", "operator-a")
+    perception = FakeTaskPerception(observations)
+    handle.perception = perception
+    handle.manipulation_manager = ManipulationTaskManager(
+        handle.runtime,
+        perception,
+        perception_lock=handle.perception_lock,
+        verification_confidence=0.90,
+        observation_max_age_s=0.5,
+    )
+    connected = client.post(
+        "/api/v1/robots/studio-test-arm/connect", headers=headers())
+    assert connected.status_code == 200
+    lease = client.post(
+        "/api/v1/robots/studio-test-arm/control-lease",
+        headers=headers(),
+        json={"mode": "manual", "ttl_s": 15},
+    )
+    assert lease.status_code == 200
+    return client, adapter, registry, lease.json()["lease"]["session_id"]
+
+
+def make_pick_task_payload(*, recovery_trajectories=None):
+    trajectory = {
+        "joint_names": ["joint_1"],
+        "times": [0.0, 1.0],
+        "positions": [[0.0], [0.1]],
+    }
+    plan = {
+        "skill": "pick",
+        "trajectory": trajectory,
+        "expected_effect": {
+            "object_id": "red-0",
+            "predicate": "object_lifted",
+            "target_pose": [0.10, 0.0, 0.02, 0.0],
+            "lift_height_m": 0.05,
+        },
+    }
+    if recovery_trajectories is not None:
+        plan["recovery_trajectories"] = recovery_trajectories
+    return {
+        "task_graph": {
+            "task_id": "pick-red-cube",
+            "goal": "Pick the red cube",
+            "subgoals": [{
+                "id": "pick-red",
+                "skill": "pick",
+                "args": {"obj": "red_cube"},
+                "pre": ["reachable(red_cube)"],
+                "eff": ["holding(red_cube)"],
+            }],
+            "depends_on": [],
+            "invariants": [],
+        },
+        "step_plans": {"pick-red": plan},
+    }
+
+
+class TestVerifiedManipulationTasks:
+    def test_task_advances_only_after_fresh_persisted_effect_verification(self):
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ])
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+
+        executed = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+        assert executed.json()["verified_steps"] == ["pick-red"]
+        step = executed.json()["steps"][0]
+        assert step["status"] == "verified"
+        assert step["last_outcome"]["observation_record_id"] == "obs-after"
+        assert adapter.commands and len(adapter.commands) == 1
+
+        handle = registry.get("studio-test-arm", "operator-a")
+        verified_entries = [
+            entry for entry in handle.runtime.ledger.entries
+            if entry.stage.value == "effect_verified"
+        ]
+        assert len(verified_entries) == 1
+        assert verified_entries[0].observation_id == "obs-after"
+        assert verified_entries[0].effect_verified is True
+
+        assert len(client.get(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers("operator-b"),
+        ).json()["tasks"]) == 0
+
+    def test_failed_effect_creates_recovery_proposal_without_automatic_retry(self):
+        recovery_trajectory = {
+            "joint_names": ["joint_1"],
+            "times": [0.0, 1.0],
+            "positions": [[0.0], [0.05]],
+        }
+        client, adapter, _, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.02, record_id="obs-failed"),
+        ])
+        payload = make_pick_task_payload(recovery_trajectories={
+            "correction_move": recovery_trajectory,
+            "regrasp_replace": recovery_trajectory,
+        })
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+
+        failed = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert failed.status_code == 200, failed.text
+        assert failed.json()["status"] == "recovery_required"
+        step = failed.json()["steps"][0]
+        assert step["status"] == "recovery_required"
+        assert step["last_outcome"]["verified"] is False
+        assert step["last_outcome"]["recovery_decision"]["chosen"]
+        assert len(adapter.commands) == 1, "failed effects must not auto-retry"
+
+        denied = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/recover",
+            headers=headers(),
+            json={
+                "session_id": session_id,
+                "explicit_confirmation": True,
+                "action": "rollback",
+            },
+        )
+        assert denied.status_code == 409
+        assert len(adapter.commands) == 1
+
+    def test_stale_or_low_confidence_observation_never_verifies_effect(self):
+        track = FakeVerifiedTrack(0.09, confidence=0.50)
+        from rg_perception.verification import ExpectedEffect, verify_observation
+
+        expected = ExpectedEffect(
+            "red-0", "object_lifted", target_pose=(0.1, 0.0, 0.02, 0.0))
+        low_confidence = verify_observation(
+            expected, [track], now=time.time(), min_confidence=0.90)
+        assert not low_confidence.verified
+        assert low_confidence.reason == "track_confidence_below_threshold"
+
+        track.confidence = 0.99
+        track.last_seen = time.time() - 2.0
+        stale = verify_observation(
+            expected, [track], now=time.time(), max_observation_age_s=0.5)
+        assert not stale.verified
+        assert stale.reason == "stale_observation"
+
+    def test_task_step_requires_explicit_confirmation_and_lease(self):
+        client, adapter, _, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ])
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=make_pick_task_payload(),
+        )
+        task_id = created.json()["task_id"]
+        denied = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": False},
+        )
+        assert denied.status_code == 409
+        assert adapter.commands == []
+
+        client.request(
+            "DELETE",
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers(),
+            json={"session_id": session_id},
+        )
+        no_lease = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert no_lease.status_code == 423
+        assert adapter.commands == []
