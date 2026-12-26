@@ -43,7 +43,10 @@ export function CameraPanel({ snapshot, loading = false, compact = false }: Prop
         </span>
       </div>
 
-      <div className={`relative bg-[#071116] ${compact ? "aspect-video" : "aspect-[16/10]"}`}>
+      <div
+        className="relative bg-[#071116]"
+        style={{ aspectRatio: frame ? `${frame.width} / ${frame.height}` : compact ? "16 / 9" : "16 / 10" }}
+      >
         {snapshot?.image_data_url ? (
           // The image is a persisted frame from the camera service, not a generated preview.
           // eslint-disable-next-line @next/next/no-img-element
