@@ -225,7 +225,10 @@ export function CalibrationWorkspace({
         <div className="relative">
           <CameraPanel snapshot={camera} compact />
           {camera?.image_data_url && camera.frame && markers.length > 0 && (
-            <div className="pointer-events-none absolute left-0 right-0 top-[48px] mx-auto aspect-video w-full">
+            <div
+              className="pointer-events-none absolute left-0 right-0 top-[52px] mx-auto w-full"
+              style={{ aspectRatio: `${camera.frame.width} / ${camera.frame.height}` }}
+            >
               {markers.map((marker) => (
                 <span
                   key={marker.id}
