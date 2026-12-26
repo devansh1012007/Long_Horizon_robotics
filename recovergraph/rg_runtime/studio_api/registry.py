@@ -87,6 +87,10 @@ class RobotStudioHandle:
         return lease.to_dict() if lease is not None else None
 
     def detail(self) -> dict:
+        with self.lock:
+            return self._detail()
+
+    def _detail(self) -> dict:
         runtime = self.runtime
         try:
             diagnostics = runtime.diagnostics()
