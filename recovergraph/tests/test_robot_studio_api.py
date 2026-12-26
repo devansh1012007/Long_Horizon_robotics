@@ -128,7 +128,10 @@ def make_client(*, environment="kinematic_simulation", joint_feedback=True):
         safety_supervisor=AcceptingSafetySupervisor(),
     )
     registry = RobotStudioRegistry()
-    registry.register(runtime)
+    registry.register(
+        runtime,
+        authorized_user_ids=["operator-a", "operator-b"],
+    )
     return TestClient(create_app(registry, gateway_token=GATEWAY_TOKEN)), adapter, registry
 
 
@@ -167,6 +170,10 @@ class TestRobotRegistryAndLease:
         assert robot["robot"]["id"] == "studio-test-arm"
         assert robot["diagnostics"]["connected"] is False
         assert robot["viewer"]["available"] is False
+        assert client.get(
+            "/api/v1/robots",
+            headers=headers("operator-outsider"),
+        ).json()["robots"] == []
 
         connected = client.post(
             "/api/v1/robots/studio-test-arm/connect", headers=headers())
@@ -278,21 +285,34 @@ class TestRobotRegistryAndLease:
         assert adapter.position == 0.999
 
     def test_open_loop_hardware_jog_is_rejected_before_actuator_command(self):
-        client, adapter, _ = make_client(
+        client, adapter, registry = make_client(
             environment="hardware", joint_feedback=False)
         client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
+        # Simulate a runtime whose commissioning approval was completed by
+        # the trusted local operator. This isolates the feedback-capability
+        # interlock exercised by the following jog request.
+        handle = registry.get("studio-test-arm", "operator-a")
+        from rg_runtime.execution.state_machine import ExecutionState
+        handle.runtime.state_machine.transition(
+            ExecutionState.IDLE, "test fixture: commissioning approved")
         lease = client.post(
             "/api/v1/robots/studio-test-arm/control-lease",
             headers=headers(),
             json={"mode": "manual"},
         ).json()["lease"]
         session_id = lease["session_id"]
-        armed = client.post(
-            "/api/v1/robots/studio-test-arm/arm",
+        handle.armed_session_id = session_id
+        jog = client.post(
+            "/api/v1/robots/studio-test-arm/jog-step",
             headers=headers(),
-            json={"session_id": session_id, "explicit_confirmation": True},
+            json={
+                "session_id": session_id,
+                "joint": "joint_1",
+                "direction": 1,
+            },
         )
-        assert armed.status_code == 409
+        assert jog.status_code == 409
+        assert "measured joint feedback" in jog.json()["detail"]
         assert adapter.commands == []
 
     def test_release_lease_sends_stop_and_removes_control(self):
