@@ -3,6 +3,7 @@ import type {
   CameraSnapshot,
   JogResponse,
   LeaseResponse,
+  ManipulationTask,
   RobotDetail,
 } from "./types";
 
@@ -102,4 +103,42 @@ export const robotStudioApi = {
       `robots/${encodeURIComponent(id)}/calibration/approve`,
       { method: "POST", body: "{}" },
     ),
+  tasks: (id: string) =>
+    request<{ tasks: ManipulationTask[] }>(`robots/${encodeURIComponent(id)}/tasks`),
+  createTask: (id: string, payload: {
+    task_graph: Record<string, unknown>;
+    step_plans: Record<string, Record<string, unknown>>;
+  }) =>
+    request<ManipulationTask>(`robots/${encodeURIComponent(id)}/tasks`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  executeTaskStep: (id: string, taskId: string, stepId: string, sessionId: string) =>
+    request<ManipulationTask>(
+      `robots/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/execute`,
+      {
+        method: "POST",
+        body: JSON.stringify({ session_id: sessionId, explicit_confirmation: true }),
+      },
+    ),
+  recoverTaskStep: (
+    id: string,
+    taskId: string,
+    stepId: string,
+    sessionId: string,
+    action: string,
+  ) =>
+    request<ManipulationTask>(
+      `robots/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/recover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ session_id: sessionId, explicit_confirmation: true, action }),
+      },
+    ),
+  revalidateTaskStep: (id: string, taskId: string, stepId: string) =>
+    request<ManipulationTask>(
+      `robots/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/revalidate`,
+      { method: "POST", body: "{}" },
+    ),
+
 };
