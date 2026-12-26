@@ -1,0 +1,666 @@
+"""Verified task execution and recovery proposals for local robot runtimes.
+
+This module deliberately executes one bounded trajectory at a time. A task
+step advances only after a fresh, persisted perception observation verifies
+its declared effect. Recovery selection is advisory: recovery motion requires
+a second explicit operator approval and a separately supplied trajectory.
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from rg_core.diagnosis import diagnose, suggest_probe
+from rg_core.recovery import choose_recovery, record_recovery_failure
+from rg_core.task_graph import TaskGraph
+from rg_perception.verification import ExpectedEffect, verify_observation
+from rg_robot.trajectory.joint_trajectory import JointTrajectory
+from rg_runtime.execution.ledger import LedgerStage
+from rg_runtime.safety.articulated_supervisor import SceneSnapshot
+from rg_runtime.local.runtime import RuntimeInterlockError, RuntimeStateError
+
+
+class ManipulationTaskError(ValueError):
+    """A task, step, lease state or execution transition is invalid."""
+
+
+_SUPPORTED_SKILLS = {"pick", "move", "place"}
+_ALLOWED_RECOVERIES = {
+    "regrasp", "reobserve_retry_modified", "retry_modified",
+    "reobserve_redetect", "correction_move", "regrasp_replace",
+    "reobserve_replan", "rollback", "replan_motion",
+}
+
+
+@dataclass
+class StepPlan:
+    subgoal_id: str
+    skill: str
+    trajectory: JointTrajectory
+    expected_effect: ExpectedEffect
+    recovery_trajectories: dict[str, JointTrajectory] = field(default_factory=dict)
+
+
+@dataclass
+class StepState:
+    status: str = "pending"  # pending | executing | verified | stale | recovery_required | blocked
+    attempts: int = 0
+    recovery_attempts: int = 0
+    last_outcome: dict | None = None
+    last_recovery: dict | None = None
+
+
+@dataclass
+class TaskRun:
+    task_id: str
+    owner_id: str
+    graph: TaskGraph
+    plans: dict[str, StepPlan]
+    steps: dict[str, StepState]
+    created_at: float
+    status: str = "ready"  # ready | running | recovery_required | completed | blocked
+    loop_guard: dict = field(default_factory=dict)
+    last_failure: dict | None = None
+
+
+class ManipulationTaskManager:
+    """Per-robot task registry coordinating runtime, perception and diagnosis."""
+
+    def __init__(
+        self,
+        runtime,
+        perception=None,
+        *,
+        perception_lock=None,
+        verification_confidence: float = 0.90,
+        observation_max_age_s: float = 0.50,
+        start_state_tolerance_rad: float = 0.035,
+        max_trajectory_duration_s: float = 60.0,
+        max_trajectory_points: int = 2001,
+    ):
+        for name, value in (
+            ("verification_confidence", verification_confidence),
+            ("observation_max_age_s", observation_max_age_s),
+            ("start_state_tolerance_rad", start_state_tolerance_rad),
+            ("max_trajectory_duration_s", max_trajectory_duration_s),
+        ):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if not 0.5 <= verification_confidence <= 1.0:
+            raise ValueError("verification_confidence must be in [0.5, 1]")
+        if max_trajectory_points < 2:
+            raise ValueError("max_trajectory_points must be at least 2")
+        self.runtime = runtime
+        self.perception = perception
+        self.perception_lock = perception_lock or threading.RLock()
+        self.verification_confidence = verification_confidence
+        self.observation_max_age_s = observation_max_age_s
+        self.start_state_tolerance_rad = start_state_tolerance_rad
+        self.max_trajectory_duration_s = max_trajectory_duration_s
+        self.max_trajectory_points = max_trajectory_points
+        self._runs: dict[str, TaskRun] = {}
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _finite_vector(values, length: int, label: str) -> tuple[float, ...]:
+        array = np.asarray(values, dtype=float)
+        if array.shape != (length,) or not np.all(np.isfinite(array)):
+            raise ManipulationTaskError(f"{label} must contain {length} finite values")
+        return tuple(float(v) for v in array)
+
+    def _trajectory(self, raw: dict, *, label: str) -> JointTrajectory:
+        if not isinstance(raw, dict):
+            raise ManipulationTaskError(f"{label} trajectory must be an object")
+        names = raw.get("joint_names")
+        times = raw.get("times")
+        positions = raw.get("positions")
+        if not isinstance(names, list) or names != self.runtime.profile.joint_order:
+            raise ManipulationTaskError(
+                f"{label} joint_names must exactly match the selected robot profile order")
+        if not isinstance(times, list) or not isinstance(positions, list):
+            raise ManipulationTaskError(f"{label} trajectory requires times and positions arrays")
+        if len(times) < 2 or len(times) > self.max_trajectory_points or len(times) != len(positions):
+            raise ManipulationTaskError(
+                f"{label} trajectory must contain 2..{self.max_trajectory_points} paired points")
+        t = np.asarray(times, dtype=float)
+        q = np.asarray(positions, dtype=float)
+        if t.ndim != 1 or not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
+            raise ManipulationTaskError(f"{label} times must be finite and strictly increasing")
+        if abs(float(t[0])) > 1e-9:
+            raise ManipulationTaskError(f"{label} trajectory must start at t=0")
+        if float(t[-1]) > self.max_trajectory_duration_s:
+            raise ManipulationTaskError(
+                f"{label} trajectory exceeds {self.max_trajectory_duration_s:.1f}s")
+        if q.shape != (len(t), len(names)) or not np.all(np.isfinite(q)):
+            raise ManipulationTaskError(
+                f"{label} positions must be a finite points-by-joints matrix")
+        try:
+            return JointTrajectory(names, t, q)
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(f"invalid {label} trajectory: {exc}") from exc
+
+    def _step_plan(self, subgoal, raw: dict) -> StepPlan:
+        if not isinstance(raw, dict):
+            raise ManipulationTaskError(f"step plan {subgoal.id!r} must be an object")
+        skill = raw.get("skill", subgoal.skill)
+        if skill not in _SUPPORTED_SKILLS or skill != subgoal.skill:
+            raise ManipulationTaskError(
+                f"step {subgoal.id!r} skill must match its task graph skill")
+        expected = raw.get("expected_effect")
+        if not isinstance(expected, dict):
+            raise ManipulationTaskError(
+                f"step {subgoal.id!r} requires an expected_effect object")
+        object_id = expected.get("object_id")
+        predicate = expected.get("predicate")
+        if not isinstance(object_id, str) or not object_id.strip():
+            raise ManipulationTaskError("expected_effect.object_id is required")
+        if predicate not in {"object_lifted", "object_at_pose"}:
+            raise ManipulationTaskError("expected_effect.predicate is unsupported")
+        target_pose = self._finite_vector(
+            expected.get("target_pose", ()), 4, "expected_effect.target_pose")
+        tolerance = float(expected.get("tolerance_m", 0.02))
+        lift_height = float(expected.get("lift_height_m", 0.05))
+        if not math.isfinite(tolerance) or tolerance <= 0:
+            raise ManipulationTaskError("expected_effect.tolerance_m must be positive")
+        if not math.isfinite(lift_height):
+            raise ManipulationTaskError("expected_effect.lift_height_m must be finite")
+        if predicate == "object_lifted" and lift_height <= 0:
+            raise ManipulationTaskError("lift_height_m must be positive")
+        expected_effect = ExpectedEffect(
+            object_id=object_id.strip(),
+            predicate=predicate,
+            target_pose=target_pose,
+            tolerance_m=tolerance,
+            lift_height_m=lift_height,
+        )
+        trajectory = self._trajectory(raw.get("trajectory"), label=subgoal.id)
+        recovery_raw = raw.get("recovery_trajectories", {})
+        if not isinstance(recovery_raw, dict):
+            raise ManipulationTaskError("recovery_trajectories must be an object")
+        recovery_trajectories = {}
+        for action, definition in recovery_raw.items():
+            if action not in _ALLOWED_RECOVERIES:
+                raise ManipulationTaskError(f"unsupported recovery action {action!r}")
+            recovery_trajectories[action] = self._trajectory(
+                definition, label=f"{subgoal.id}/{action}")
+        return StepPlan(
+            subgoal_id=subgoal.id,
+            skill=skill,
+            trajectory=trajectory,
+            expected_effect=expected_effect,
+            recovery_trajectories=recovery_trajectories,
+        )
+
+    def create_task(self, owner_id: str, graph_data: dict, plans_data: dict) -> dict:
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ManipulationTaskError("owner_id is required")
+        if not isinstance(graph_data, dict):
+            raise ManipulationTaskError("task_graph must be an object")
+        if not isinstance(plans_data, dict):
+            raise ManipulationTaskError("step_plans must be an object")
+        try:
+            raw_subgoals = graph_data.get("subgoals", [])
+            ids = [item.get("id") for item in raw_subgoals if isinstance(item, dict)]
+            if len(ids) != len(raw_subgoals) or len(set(ids)) != len(ids):
+                raise ManipulationTaskError("task graph subgoal IDs must be unique")
+            graph = TaskGraph.from_dict(graph_data)
+        except ManipulationTaskError:
+            raise
+        except Exception as exc:
+            raise ManipulationTaskError(f"invalid task graph: {exc}") from exc
+        if not graph.subgoals:
+            raise ManipulationTaskError("task graph must contain at least one subgoal")
+        if set(plans_data) != set(graph.subgoals):
+            missing = sorted(set(graph.subgoals) - set(plans_data))
+            extra = sorted(set(plans_data) - set(graph.subgoals))
+            raise ManipulationTaskError(
+                f"step_plans must cover each graph subgoal exactly; missing={missing}, extra={extra}")
+        plans = {
+            sid: self._step_plan(graph.subgoal(sid), plans_data[sid])
+            for sid in graph.topo_order()
+        }
+        task_id = f"task-{uuid.uuid4().hex}"
+        run = TaskRun(
+            task_id=task_id,
+            owner_id=owner_id,
+            graph=graph,
+            plans=plans,
+            steps={sid: StepState() for sid in graph.topo_order()},
+            created_at=time.time(),
+        )
+        with self._lock:
+            self._runs[task_id] = run
+        return self._snapshot(run)
+
+    def list_tasks(self, owner_id: str) -> list[dict]:
+        with self._lock:
+            runs = [run for run in self._runs.values() if run.owner_id == owner_id]
+            return [self._snapshot(run, include_graph=False) for run in sorted(
+                runs, key=lambda value: value.created_at, reverse=True)]
+
+    def get_task(self, owner_id: str, task_id: str) -> dict:
+        return self._snapshot(self._get(owner_id, task_id))
+
+    def _get(self, owner_id: str, task_id: str) -> TaskRun:
+        with self._lock:
+            run = self._runs.get(task_id)
+        if run is None or run.owner_id != owner_id:
+            raise KeyError("task is not available to this operator")
+        return run
+
+    def _snapshot(self, run: TaskRun, *, include_graph: bool = True) -> dict:
+        steps = []
+        for sid in run.graph.topo_order():
+            subgoal = run.graph.subgoal(sid)
+            state = run.steps[sid]
+            steps.append({
+                "step_id": sid,
+                "skill": subgoal.skill,
+                "args": dict(subgoal.args),
+                "preconditions": list(subgoal.pre),
+                "effects": list(subgoal.eff),
+                "dependencies": sorted(run.graph.g.predecessors(sid)),
+                "status": state.status,
+                "attempts": state.attempts,
+                "recovery_attempts": state.recovery_attempts,
+                "last_outcome": state.last_outcome,
+                "last_recovery": state.last_recovery,
+                "recovery_options": sorted(run.plans[sid].recovery_trajectories),
+            })
+        body = {
+            "task_id": run.task_id,
+            "owner_id": run.owner_id,
+            "label": run.graph.goal or run.graph.task_id,
+            "status": run.status,
+            "created_at": run.created_at,
+            "steps": steps,
+            "verified_steps": [sid for sid, state in run.steps.items()
+                               if state.status == "verified"],
+            "stale_steps": [sid for sid, state in run.steps.items()
+                            if state.status == "stale"],
+            "last_failure": run.last_failure,
+        }
+        if include_graph:
+            body["task_graph"] = run.graph.to_dict()
+        return body
+
+    def _capture(self):
+        if self.perception is None:
+            raise ManipulationTaskError(
+                "camera/perception service is required for verified manipulation")
+        with self.perception_lock:
+            observation = self.perception.observe()
+        if not observation.usable_for_motion_review:
+            raise ManipulationTaskError(
+                "perception did not produce a fresh persisted observation: "
+                f"{observation.reason or observation.persistence_error or 'unavailable'}")
+        try:
+            scene_data = observation.to_safety_scene(
+                max_scene_age_s=self.observation_max_age_s)
+        except Exception as exc:
+            raise ManipulationTaskError(f"perception scene cannot authorize motion: {exc}") from exc
+        objects = []
+        for detection in observation.detections:
+            dimensions = np.asarray(detection.dimensions, dtype=float)
+            radius = float(max(dimensions) * 0.5) if dimensions.size else 0.0
+            objects.append((
+                detection.object_id,
+                tuple(float(v) for v in detection.position),
+                radius,
+            ))
+        scene = SceneSnapshot(
+            objects=objects,
+            last_observation=float(scene_data["timestamp"]),
+            calibration_version=int(scene_data["calibration_version"]),
+        )
+        return observation, scene
+
+    def _validate_start_state(self, trajectory: JointTrajectory) -> None:
+        runtime = self.runtime
+        runtime._require_connected()
+        runtime._require_fresh_telemetry()
+        capabilities = runtime.adapter.get_capabilities()
+        if runtime.environment == "hardware" and not capabilities.joint_feedback:
+            raise RuntimeInterlockError(
+                "verified manipulation on hardware requires measured joint feedback")
+        state = runtime.adapter.get_robot_state()
+        readings = {joint.name: joint for joint in state.joints}
+        current = []
+        for joint_name in runtime.profile.joint_order:
+            reading = readings.get(joint_name)
+            value = None
+            if reading is not None:
+                value = (reading.measured if capabilities.joint_feedback
+                         else (reading.measured if reading.measured is not None
+                               else reading.commanded))
+            if value is None or not math.isfinite(float(value)):
+                raise RuntimeInterlockError(
+                    f"fresh joint state is unavailable for {joint_name}")
+            current.append(float(value))
+        start = np.asarray(trajectory.positions[0], dtype=float)
+        error = float(np.max(np.abs(np.asarray(current) - start)))
+        if not math.isfinite(error) or error > self.start_state_tolerance_rad:
+            raise RuntimeInterlockError(
+                f"trajectory start state differs from current joint state by {error:.4f} rad "
+                f"(allowed {self.start_state_tolerance_rad:.4f})")
+
+    @staticmethod
+    def _evidence(pre, post, verification, execution_error: str | None = None) -> dict:
+        evidence: dict[str, bool] = {}
+        if execution_error:
+            evidence["controller_timeout_abort"] = True
+        if post is None or not post.usable_for_motion_review:
+            evidence["low_visibility_ee_nominal"] = True
+            return evidence
+        if not verification.matched or verification.confidence < 0.90:
+            evidence["low_visibility_ee_nominal"] = True
+        elif not verification.verified:
+            evidence["tracked_obj_final_pose_off"] = True
+
+        if pre is not None and pre.usable_for_motion_review:
+            before = {track.track_id: track for track in pre.tracks}
+            after = {track.track_id: track for track in post.tracks}
+            for track_id, old_track in before.items():
+                if track_id == getattr(verification, "object_id", None):
+                    continue
+                new_track = after.get(track_id)
+                if new_track is None:
+                    continue
+                displacement = float(np.linalg.norm(
+                    np.asarray(new_track.position) - np.asarray(old_track.position)))
+                if displacement > 0.03:
+                    evidence["non_target_object_moved"] = True
+                    break
+        return evidence or {"tracked_obj_final_pose_off": True}
+
+    def _corrupted_predicates(self, run: TaskRun, step_id: str, fault: str) -> list[str]:
+        subgoal = run.graph.subgoal(step_id)
+        obj = subgoal.args.get("obj")
+        corrupted = []
+        if fault == "f_miss" and subgoal.skill == "pick" and obj:
+            corrupted.append(f"holding({obj})")
+        elif fault == "f_slip" and obj:
+            corrupted.extend([f"holding({obj})", f"pose({obj})"])
+        elif fault in {"f_pose", "f_perception"} and obj:
+            corrupted.append(f"pose({obj})")
+        elif fault == "f_collision":
+            objects = {
+                str(candidate.args.get("obj"))
+                for candidate in run.graph.subgoals.values()
+                if candidate.args.get("obj")
+            }
+            corrupted.extend(f"pose({name})" for name in sorted(objects))
+        elif fault == "f_controller":
+            corrupted.extend(subgoal.eff)
+        return corrupted
+
+    def _record_verification(
+        self, execution_id: str, step_id: str, skill: str,
+        observation_id: str | None, verification: dict,
+        diagnosis: dict | None, recovery: dict | None,
+        stale_steps: list[str], failure_reason: str | None,
+    ) -> None:
+        from rg_runtime.execution.ledger import HardwareLedgerEntry
+
+        start = len(self.runtime.ledger.entries)
+        self.runtime.ledger.record(HardwareLedgerEntry(
+            execution_id=execution_id,
+            step_id=step_id,
+            robot_id=self.runtime.profile.robot.id,
+            skill=skill,
+            environment=self.runtime.environment,
+            stage=LedgerStage.EFFECT_VERIFIED,
+            planned_target={},
+            observation_id=observation_id,
+            effect_verified=bool(verification.get("verified")),
+            failure_reason=failure_reason,
+            verification=verification,
+            diagnosis=diagnosis,
+            recovery_decision=recovery,
+            stale_subgoals=list(stale_steps),
+        ))
+        self.runtime.persist_ledger_entries(start)
+
+    def execute_step(
+        self,
+        owner_id: str,
+        task_id: str,
+        step_id: str,
+        *,
+        explicit_confirmation: bool,
+        recovery_action: str | None = None,
+    ) -> dict:
+        if explicit_confirmation is not True:
+            raise ManipulationTaskError("each task step requires explicit operator confirmation")
+        run = self._get(owner_id, task_id)
+        with self._lock:
+            step_state = run.steps.get(step_id)
+            if step_state is None:
+                raise ManipulationTaskError("unknown task step")
+            plan = run.plans[step_id]
+            if recovery_action is None:
+                if step_state.status != "pending":
+                    raise ManipulationTaskError(
+                        f"step is {step_state.status}; only pending steps can execute normally")
+                incomplete = [
+                    parent for parent in run.graph.g.predecessors(step_id)
+                    if run.steps[parent].status != "verified"
+                ]
+                if incomplete:
+                    raise ManipulationTaskError(
+                        f"step dependencies are not verified: {sorted(incomplete)}")
+                trajectory = plan.trajectory
+                skill_label = plan.skill
+            else:
+                if step_state.status != "recovery_required":
+                    raise ManipulationTaskError("recovery is only valid for a failed/unverified step")
+                if recovery_action not in _ALLOWED_RECOVERIES:
+                    raise ManipulationTaskError("unsupported recovery action")
+                last = step_state.last_outcome or {}
+                proposal = last.get("recovery_decision") or {}
+                feasible = proposal.get("feasible") or []
+                chosen = proposal.get("chosen")
+                allowed = {item[0] if isinstance(item, (list, tuple)) else item.get("action")
+                           for item in feasible}
+                if chosen:
+                    allowed.add(chosen)
+                if recovery_action not in allowed:
+                    raise ManipulationTaskError(
+                        "recovery action was not proposed by the latest diagnosis")
+                trajectory = plan.recovery_trajectories.get(recovery_action)
+                if trajectory is None:
+                    raise ManipulationTaskError(
+                        f"no operator-authored trajectory is configured for {recovery_action}")
+                skill_label = f"recovery:{recovery_action}"
+
+            if self.runtime.state_machine.state.value != "idle":
+                raise RuntimeStateError(
+                    "verified task motion requires runtime IDLE; clear faults locally before continuing")
+            self._validate_start_state(trajectory)
+            pre, scene = self._capture()
+            step_state.status = "executing"
+            step_state.attempts += 1
+            run.status = "running"
+
+            try:
+                self.runtime.arm(owner_id, explicit_confirmation=True)
+                result = self.runtime.execute_joint_trajectory(
+                    trajectory, operator_id=owner_id, scene=scene)
+            except Exception as exc:
+                if self.runtime.state_machine.state.value == "armed":
+                    try:
+                        self.runtime.disarm()
+                    except Exception:
+                        pass
+                step_state.status = "blocked"
+                failure = {
+                    "execution_id": None,
+                    "verified": False,
+                    "reason": f"motion_not_completed:{type(exc).__name__}",
+                    "detail": str(exc),
+                    "recovery_required": False,
+                    "safety_verdict": getattr(self.runtime, "last_safety_verdict", None),
+                }
+                step_state.last_outcome = failure
+                run.status = "blocked"
+                run.last_failure = {"step_id": step_id, **failure}
+                return self._snapshot(run)
+
+            post = None
+            verification = None
+            observation_error = None
+            try:
+                post, _post_scene = self._capture()
+                verification = verify_observation(
+                    plan.expected_effect,
+                    post.tracks,
+                    now=time.time(),
+                    max_observation_age_s=self.observation_max_age_s,
+                    min_confidence=self.verification_confidence,
+                )
+            except Exception as exc:
+                observation_error = f"{type(exc).__name__}: {exc}"
+
+            verified = bool(
+                verification is not None
+                and verification.verified
+                and verification.confidence >= self.verification_confidence
+                and post is not None
+                and post.observation_record_id is not None
+            )
+            verification_dict = (
+                verification.to_dict() if verification is not None else {
+                    "matched": False, "verified": False, "reason": observation_error,
+                    "confidence": 0.0, "fault_hypotheses": ["f_perception"],
+                }
+            )
+            if observation_error:
+                verification_dict["reason"] = observation_error
+
+            if verified:
+                self._record_verification(
+                    result.execution_id, step_id, skill_label,
+                    post.observation_record_id, verification_dict,
+                    None, None, [], None,
+                )
+                step_state.status = "verified"
+                step_state.last_outcome = {
+                    "execution_id": result.execution_id,
+                    "verified": True,
+                    "verification": verification_dict,
+                    "observation_record_id": post.observation_record_id,
+                    "safety_verdict": result.safety_verdict,
+                    "recovery_required": False,
+                }
+                run.status = (
+                    "completed" if all(state.status == "verified"
+                                        for state in run.steps.values())
+                    else "ready"
+                )
+                run.last_failure = None
+                step_state.last_recovery = None
+                return self._snapshot(run)
+
+            evidence = self._evidence(pre, post, verification)
+            skill = plan.skill
+            diagnosis = diagnose(evidence, skill)
+            probe = suggest_probe(diagnosis)
+            corrupted = self._corrupted_predicates(run, step_id, diagnosis.argmax)
+            stale, _final_corrupted = run.graph.mark_stale(corrupted)
+            stale_steps = sorted(stale)
+            for stale_id in stale_steps:
+                if run.steps[stale_id].status != "verified":
+                    run.steps[stale_id].status = "stale"
+            decision = choose_recovery(
+                diagnosis,
+                subgoal_id=step_id,
+                loop_guard=run.loop_guard,
+                scale=max(0.25, len(run.graph.topo_order()) / max(1, len(run.graph.topo_order()))),
+                evidence=[key for key, value in evidence.items() if value],
+                stale_subgoals=stale_steps,
+            )
+            recovery_dict = decision.to_dict()
+            self._record_verification(
+                result.execution_id, step_id, skill_label,
+                post.observation_record_id if post is not None else None,
+                verification_dict,
+                diagnosis.to_dict(),
+                recovery_dict,
+                stale_steps,
+                "expected_effect_not_verified",
+            )
+            step_state.status = "recovery_required"
+            step_state.last_outcome = {
+                "execution_id": result.execution_id,
+                "verified": False,
+                "verification": verification_dict,
+                "observation_record_id": (
+                    post.observation_record_id if post is not None else None),
+                "diagnosis": diagnosis.to_dict(),
+                "probe_suggestion": (
+                    {"name": probe[0], "expected_information_gain": probe[1]}
+                    if probe else None),
+                "recovery_decision": recovery_dict,
+                "recovery_required": True,
+                "safety_verdict": result.safety_verdict,
+            }
+            run.status = "recovery_required"
+            run.last_failure = {
+                "step_id": step_id,
+                "diagnosis": diagnosis.to_dict(),
+                "recovery_decision": recovery_dict,
+                "stale_steps": stale_steps,
+            }
+            if recovery_action is not None:
+                step_state.recovery_attempts += 1
+                record_recovery_failure(
+                    run.loop_guard, step_id, diagnosis.argmax, recovery_action)
+            return self._snapshot(run)
+
+    def revalidate_step(self, owner_id: str, task_id: str, step_id: str) -> dict:
+        """Re-check a stale step from a new persisted observation without motion."""
+        run = self._get(owner_id, task_id)
+        with self._lock:
+            state = run.steps.get(step_id)
+            if state is None:
+                raise ManipulationTaskError("unknown task step")
+            if state.status not in {"stale", "recovery_required"}:
+                raise ManipulationTaskError("only stale or failed steps can be revalidated")
+            predecessors = [
+                parent for parent in run.graph.g.predecessors(step_id)
+                if run.steps[parent].status != "verified"
+            ]
+            if predecessors:
+                raise ManipulationTaskError(
+                    f"revalidate dependencies first: {sorted(predecessors)}")
+            observation, _scene = self._capture()
+            expected = run.plans[step_id].expected_effect
+            verification = verify_observation(
+                expected,
+                observation.tracks,
+                now=time.time(),
+                max_observation_age_s=self.observation_max_age_s,
+                min_confidence=self.verification_confidence,
+            )
+            state.last_outcome = {
+                "verified": bool(verification.verified),
+                "verification": verification.to_dict(),
+                "observation_record_id": observation.observation_record_id,
+                "revalidated": True,
+            }
+            if verification.verified and observation.observation_record_id is not None:
+                state.status = "verified"
+            else:
+                state.status = "recovery_required"
+            run.status = (
+                "completed" if all(s.status == "verified" for s in run.steps.values())
+                else "recovery_required"
+            )
+            return self._snapshot(run)
+
