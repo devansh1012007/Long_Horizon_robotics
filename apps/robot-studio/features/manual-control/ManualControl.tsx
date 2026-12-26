@@ -233,7 +233,20 @@ export function ManualControl({
                       onPointerUp={() => void stopJog()}
                       onPointerCancel={() => void stopJog()}
                       onLostPointerCapture={() => void stopJog()}
-                      className="h-9 w-12 touch-none rounded-md border border-slate-600 bg-slate-800 text-lg text-slate-200 hover:border-cyan-500 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-30"
+                      onKeyDown={(event) => {
+                        if (event.key === " " || event.key === "Enter") {
+                          event.preventDefault();
+                          beginJog(joint.name, -1);
+                        }
+                      }}
+                      onKeyUp={(event) => {
+                        if (event.key === " " || event.key === "Enter") {
+                          event.preventDefault();
+                          void stopJog();
+                        }
+                      }}
+                      onBlur={() => void stopJog()}
+                      className="h-9 w-12 touch-none rounded-md border border-slate-600 bg-slate-800 text-lg text-slate-200 hover:border-cyan-500 hover:text-cyan-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 disabled:cursor-not-allowed disabled:opacity-30"
                     >−</button>
                     <span className="flex items-center gap-1.5 text-[10px] text-slate-500">
                       <Zap className="h-3 w-3" /> HOLD TO RUN
@@ -250,7 +263,20 @@ export function ManualControl({
                       onPointerUp={() => void stopJog()}
                       onPointerCancel={() => void stopJog()}
                       onLostPointerCapture={() => void stopJog()}
-                      className="h-9 w-12 touch-none rounded-md border border-slate-600 bg-slate-800 text-lg text-slate-200 hover:border-cyan-500 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-30"
+                      onKeyDown={(event) => {
+                        if (event.key === " " || event.key === "Enter") {
+                          event.preventDefault();
+                          beginJog(joint.name, 1);
+                        }
+                      }}
+                      onKeyUp={(event) => {
+                        if (event.key === " " || event.key === "Enter") {
+                          event.preventDefault();
+                          void stopJog();
+                        }
+                      }}
+                      onBlur={() => void stopJog()}
+                      className="h-9 w-12 touch-none rounded-md border border-slate-600 bg-slate-800 text-lg text-slate-200 hover:border-cyan-500 hover:text-cyan-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 disabled:cursor-not-allowed disabled:opacity-30"
                     >+</button>
                   </div>
                 </div>
