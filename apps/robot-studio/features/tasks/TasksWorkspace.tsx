@@ -27,6 +27,7 @@ type Props = {
   leaseSession: string | null;
   calibrationActive: boolean;
   cameraAvailable: boolean;
+  gripperAvailable: boolean;
   onAcquireLease: () => void;
 };
 
@@ -232,6 +233,7 @@ export function TasksWorkspace({
   leaseSession,
   calibrationActive,
   cameraAvailable,
+  gripperAvailable,
   onAcquireLease,
 }: Props) {
   const [tasks, setTasks] = useState<ManipulationTask[]>([]);
@@ -242,12 +244,14 @@ export function TasksWorkspace({
   const inFlight = useRef(false);
   const robotId = robot.robot.id;
 
-  const canExecute = connected && Boolean(leaseSession) && calibrationActive && cameraAvailable;
+  const canExecute = connected && Boolean(leaseSession) && calibrationActive
+    && cameraAvailable && gripperAvailable;
   const prerequisites: Array<[string, boolean]> = [
     ["Local robot connected", connected],
     ["Active operator control lease", Boolean(leaseSession)],
     ["Approved calibration loaded by runtime", calibrationActive],
     ["Fresh camera preview available", cameraAvailable],
+    ["Profile gripper + adapter capability", gripperAvailable],
   ];
 
   const refresh = useCallback(async (quiet = false) => {
