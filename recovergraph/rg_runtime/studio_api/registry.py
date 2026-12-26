@@ -299,6 +299,9 @@ class RobotStudioRegistry:
                 handle.lease_manager.release(lease)
             handle.armed_session_id = None
             handle.runtime.disconnect()
+        if handle.perception is not None:
+            with handle.perception_lock:
+                handle.perception.stop()
 
     def get(self, robot_id: str, user_id: str) -> RobotStudioHandle:
         with self._lock:
