@@ -575,6 +575,7 @@ export default function RobotStudioApp() {
                       leaseSession={ownLeaseSession}
                       calibrationActive={Boolean(calibration?.active_for_runtime)}
                       cameraAvailable={Boolean(camera?.available && !camera.frozen)}
+                      gripperAvailable={Boolean(selected.capabilities?.gripper && selected.profile.gripper)}
                       onAcquireLease={() => void acquireLease()}
                     />
                   </div>
