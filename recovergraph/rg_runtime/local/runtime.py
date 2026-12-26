@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,6 +77,7 @@ class LocalRobotRuntime:
         self.runtime_id = f"runtime-{uuid.uuid4().hex[:12]}"
         self.state_machine = RobotExecutionStateMachine()
         self.ledger = ExecutionLedger()
+        self._execution_lock = threading.RLock()
         self._connected = False
         self._last_diagnostics: list[str] = []
 
@@ -241,6 +243,28 @@ class LocalRobotRuntime:
         *,
         operator_id: str,
         scene=None,
+        cancel_event=None,
+    ) -> RuntimeExecutionResult:
+        """Serialize motion commands while leaving stop out-of-band.
+
+        The stop endpoint intentionally does not take this execution lock, so
+        a software stop can reach the adapter during a long trajectory.
+        """
+        with self._execution_lock:
+            return self._execute_joint_trajectory_locked(
+                trajectory,
+                operator_id=operator_id,
+                scene=scene,
+                cancel_event=cancel_event,
+            )
+
+    def _execute_joint_trajectory_locked(
+        self,
+        trajectory: JointTrajectory,
+        *,
+        operator_id: str,
+        scene=None,
+        cancel_event=None,
     ) -> RuntimeExecutionResult:
         self._require_connected()
         self._require_fresh_telemetry()
@@ -277,6 +301,9 @@ class LocalRobotRuntime:
             raise RuntimeInterlockError(
                 f"safety supervisor rejected trajectory: {verdict.reason}")
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeInterlockError("trajectory cancelled before motion began")
+
         execution_id = self.ledger.new_execution_id()
         environment = self.environment
         final_ack: CommandAck | None = None
@@ -295,6 +322,8 @@ class LocalRobotRuntime:
 
         try:
             for index in range(1, len(trajectory.times)):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeInterlockError("trajectory cancelled by operator stop")
                 self._require_connected()
                 self._require_fresh_telemetry()
                 duration_s = float(
