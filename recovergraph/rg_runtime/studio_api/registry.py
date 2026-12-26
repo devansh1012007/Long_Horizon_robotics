@@ -35,6 +35,7 @@ class RobotStudioHandle:
     camera_id: str | None = None
     lease_manager: LeaseManager = field(default_factory=LeaseManager)
     lock: threading.RLock = field(default_factory=threading.RLock)
+    perception_lock: threading.RLock = field(default_factory=threading.RLock)
     armed_session_id: str | None = None
     last_safety_verdict: dict | None = None
     kinematics: Kinematics | None = None
