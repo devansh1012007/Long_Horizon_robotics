@@ -20,6 +20,7 @@ from rg_core.diagnosis import diagnose, suggest_probe
 from rg_core.recovery import choose_recovery, record_recovery_failure
 from rg_core.task_graph import TaskGraph
 from rg_perception.verification import ExpectedEffect, verify_observation
+from rg_robot.interfaces.robot_adapter import GripperCommand
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime.execution.ledger import LedgerStage
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
@@ -44,7 +45,9 @@ class StepPlan:
     skill: str
     trajectory: JointTrajectory
     expected_effect: ExpectedEffect
+    gripper_command: GripperCommand | None = None
     recovery_trajectories: dict[str, JointTrajectory] = field(default_factory=dict)
+    recovery_gripper_commands: dict[str, GripperCommand] = field(default_factory=dict)
 
 
 @dataclass
@@ -201,6 +204,61 @@ class ManipulationTaskManager:
                 and f"holding({object_class})" in subgoal.eff
             ),
         )
+        gripper_raw = raw.get("gripper_command")
+        gripper_command = None
+        if gripper_raw is not None:
+            if not isinstance(gripper_raw, dict) or gripper_raw.get("force") is not None:
+                raise ManipulationTaskError(
+                    "gripper_command must contain only open or width; force commands are disabled")
+            if "open" in gripper_raw:
+                if not isinstance(gripper_raw["open"], bool) or "width" in gripper_raw:
+                    raise ManipulationTaskError("gripper_command must specify one boolean open value or one width")
+                gripper_command = GripperCommand(open=gripper_raw["open"])
+            elif "width" in gripper_raw:
+                width = float(gripper_raw["width"])
+                if not math.isfinite(width):
+                    raise ManipulationTaskError("gripper command width must be finite")
+                gripper_command = GripperCommand(width=width)
+            else:
+                raise ManipulationTaskError("gripper_command requires open or width")
+            spec = self.runtime.profile.gripper
+            if spec is None:
+                raise ManipulationTaskError("robot profile has no configured gripper")
+            if gripper_command.width is not None and not spec.min_width <= gripper_command.width <= spec.max_width:
+                raise ManipulationTaskError("gripper command width is outside the robot profile limits")
+        if subgoal.skill == "pick" and object_class:
+            if gripper_command is None:
+                raise ManipulationTaskError("pick step requires an explicit gripper close command")
+            close_command = (
+                gripper_command.open is False
+                or (
+                    gripper_command.width is not None
+                    and gripper_command.width <= (
+                        self.runtime.profile.gripper.min_width
+                        + (self.runtime.profile.gripper.max_width - self.runtime.profile.gripper.min_width) * 0.5
+                    )
+                )
+            )
+            if not close_command:
+                raise ManipulationTaskError("pick step must close the configured gripper")
+        if subgoal.skill == "place" and object_class and (
+            f"gripper_empty" in subgoal.eff
+        ):
+            if gripper_command is None:
+                raise ManipulationTaskError("place step requires an explicit gripper open command")
+            open_command = (
+                gripper_command.open is True
+                or (
+                    gripper_command.width is not None
+                    and gripper_command.width >= (
+                        self.runtime.profile.gripper.min_width
+                        + (self.runtime.profile.gripper.max_width - self.runtime.profile.gripper.min_width) * 0.5
+                    )
+                )
+            )
+            if not open_command:
+                raise ManipulationTaskError("place step must open the configured gripper")
+
         trajectory = self._trajectory(raw.get("trajectory"), label=subgoal.id)
         recovery_raw = raw.get("recovery_trajectories", {})
         if not isinstance(recovery_raw, dict):
@@ -211,12 +269,34 @@ class ManipulationTaskManager:
                 raise ManipulationTaskError(f"unsupported recovery action {action!r}")
             recovery_trajectories[action] = self._trajectory(
                 definition, label=f"{subgoal.id}/{action}")
+        recovery_gripper_raw = raw.get("recovery_gripper_commands", {})
+        if not isinstance(recovery_gripper_raw, dict):
+            raise ManipulationTaskError("recovery_gripper_commands must be an object")
+        recovery_gripper_commands: dict[str, GripperCommand] = {}
+        for action, definition in recovery_gripper_raw.items():
+            if action not in _ALLOWED_RECOVERIES or not isinstance(definition, dict):
+                raise ManipulationTaskError("recovery gripper command action is invalid")
+            if definition.get("force") is not None:
+                raise ManipulationTaskError("gripper force commands are disabled")
+            if "open" in definition and isinstance(definition["open"], bool) and "width" not in definition:
+                recovery_gripper_commands[action] = GripperCommand(open=definition["open"])
+            elif "width" in definition and "open" not in definition:
+                width = float(definition["width"])
+                if not math.isfinite(width) or self.runtime.profile.gripper is None or not (
+                    self.runtime.profile.gripper.min_width <= width <= self.runtime.profile.gripper.max_width
+                ):
+                    raise ManipulationTaskError("recovery gripper width is invalid or outside profile limits")
+                recovery_gripper_commands[action] = GripperCommand(width=width)
+            else:
+                raise ManipulationTaskError("recovery gripper command must specify open or width")
         return StepPlan(
             subgoal_id=subgoal.id,
             skill=skill,
             trajectory=trajectory,
             expected_effect=expected_effect,
+            gripper_command=gripper_command,
             recovery_trajectories=recovery_trajectories,
+            recovery_gripper_commands=recovery_gripper_commands,
         )
 
     def create_task(self, owner_id: str, graph_data: dict, plans_data: dict) -> dict:
@@ -491,6 +571,8 @@ class ManipulationTaskManager:
     ) -> None:
         from rg_runtime.execution.ledger import HardwareLedgerEntry
 
+        if self.runtime.ledger_path is None:
+            raise ManipulationTaskError("durable ledger_path is required to record manipulation evidence")
         start = len(self.runtime.ledger.entries)
         self.runtime.ledger.record(HardwareLedgerEntry(
             execution_id=execution_id,
@@ -522,6 +604,8 @@ class ManipulationTaskManager:
     ) -> dict:
         if explicit_confirmation is not True:
             raise ManipulationTaskError("each task step requires explicit operator confirmation")
+        if self.runtime.ledger_path is None:
+            raise ManipulationTaskError("configure a durable per-robot ledger_path before verified manipulation")
         run = self._get(owner_id, task_id)
         with self._lock:
             self._cancel_event.clear()
@@ -541,6 +625,7 @@ class ManipulationTaskManager:
                     raise ManipulationTaskError(
                         f"step dependencies are not verified: {sorted(incomplete)}")
                 trajectory = plan.trajectory
+                gripper_command = plan.gripper_command
                 skill_label = plan.skill
             else:
                 if step_state.status != "recovery_required":
@@ -559,6 +644,7 @@ class ManipulationTaskManager:
                     raise ManipulationTaskError(
                         "recovery action was not proposed by the latest diagnosis")
                 trajectory = plan.recovery_trajectories.get(recovery_action)
+                gripper_command = plan.recovery_gripper_commands.get(recovery_action)
                 if trajectory is None:
                     raise ManipulationTaskError(
                         f"no operator-authored trajectory is configured for {recovery_action}")
@@ -596,6 +682,19 @@ class ManipulationTaskManager:
                     cancel_event=self._cancel_event,
                     motion_guard=motion_guard,
                 )
+                gripper_result = None
+                if gripper_command is not None:
+                    if self._cancel_event.is_set():
+                        raise RuntimeInterlockError("operator stop requested before gripper action")
+                    if motion_guard is not None:
+                        motion_guard()
+                    self.runtime.arm(owner_id, explicit_confirmation=True)
+                    gripper_result = self.runtime.execute_gripper_command(
+                        gripper_command,
+                        operator_id=owner_id,
+                        cancel_event=self._cancel_event,
+                        motion_guard=motion_guard,
+                    )
             except Exception as exc:
                 if self.runtime.state_machine.state.value == "armed":
                     try:
@@ -665,6 +764,7 @@ class ManipulationTaskManager:
                     "verification": verification_dict,
                     "observation_record_id": post.observation_record_id,
                     "safety_verdict": result.safety_verdict,
+                    "gripper_result": gripper_result,
                     "recovery_required": False,
                 }
                 run.status = (
@@ -736,6 +836,8 @@ class ManipulationTaskManager:
 
     def revalidate_step(self, owner_id: str, task_id: str, step_id: str) -> dict:
         """Re-check a stale step from a new persisted observation without motion."""
+        if self.runtime.ledger_path is None:
+            raise ManipulationTaskError("configure a durable per-robot ledger_path before verified manipulation")
         run = self._get(owner_id, task_id)
         with self._lock:
             state = run.steps.get(step_id)
