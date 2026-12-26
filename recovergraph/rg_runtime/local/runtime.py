@@ -19,7 +19,6 @@ from pathlib import Path
 from rg_robot.interfaces.robot_adapter import (
     CommandAck,
     GripperCommand,
-    HardwareLedgerEntry,
     RobotAdapter,
     StopMode,
 )
