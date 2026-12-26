@@ -115,9 +115,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="authenticated operator identity required")
         return operator
 
-    def handle_for(robot_id: str) -> RobotStudioHandle:
+    def handle_for(robot_id: str, user_id: str) -> RobotStudioHandle:
         try:
-            return registry.get(robot_id)
+            return registry.get(robot_id, user_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -139,12 +139,15 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         # Reuse the same constant-time gateway validation used by control APIs.
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        return {"robots": registry.list()}
+        return {"robots": registry.list(_operator)}
 
     @app.get("/api/v1/robots/{robot_id}")
-    async def get_robot(robot_id: str, _operator: str = None,
-                        user_id: str = None):
-        handle = handle_for(robot_id)
+    async def get_robot(robot_id: str,
+                        operator: str = Header(alias="X-RG-Operator-ID"),
+                        gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
         return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/connect")
@@ -152,7 +155,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         with handle.lock:
             if handle.runtime.state_machine.state.value != "disconnected":
                 return handle.detail()
@@ -167,7 +170,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                                gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         with handle.lock:
             lease = handle.active_lease()
             if lease is not None:
@@ -187,14 +190,15 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         if not handle.runtime.diagnostics().get("connected"):
             raise HTTPException(status_code=409, detail="connect the local robot before requesting control")
-        try:
-            lease = handle.lease_manager.acquire(
-                robot_id, operator, mode=payload.mode, ttl_s=payload.ttl_s)
-        except LeaseError as exc:
-            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        with handle.lock:
+            try:
+                lease = handle.lease_manager.acquire(
+                    robot_id, operator, mode=payload.mode, ttl_s=payload.ttl_s)
+            except LeaseError as exc:
+                raise HTTPException(status_code=423, detail=str(exc)) from exc
         return {"lease": lease.to_dict()}
 
     @app.post("/api/v1/robots/{robot_id}/control-lease/heartbeat")
@@ -203,12 +207,13 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         lease = require_lease(handle, operator, payload.session_id)
-        try:
-            handle.lease_manager.renew(lease, ttl_s=payload.ttl_s)
-        except LeaseError as exc:
-            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        with handle.lock:
+            try:
+                handle.lease_manager.renew(lease, ttl_s=payload.ttl_s)
+            except LeaseError as exc:
+                raise HTTPException(status_code=423, detail=str(exc)) from exc
         return {"lease": lease.to_dict()}
 
     @app.delete("/api/v1/robots/{robot_id}/control-lease")
@@ -217,7 +222,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                             gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         lease = require_lease(handle, operator, payload.session_id)
         with handle.lock:
             try:
@@ -235,7 +240,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         require_lease(handle, operator, payload.session_id)
         if payload.explicit_confirmation is not True:
             raise HTTPException(status_code=400, detail="explicit arming confirmation is required")
@@ -253,7 +258,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                        gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         require_lease(handle, operator, payload.session_id)
         if payload.direction not in (-1, 1):
             raise HTTPException(status_code=422, detail="direction must be -1 or +1")
@@ -272,6 +277,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 telemetry = runtime.adapter.get_telemetry()
                 if telemetry is None:
                     raise RuntimeInterlockError("no current joint telemetry is available")
+                telemetry_timestamp = float(telemetry.state.timestamp)
+                if (not math.isfinite(telemetry_timestamp)
+                        or telemetry_timestamp > time.time() + 0.05):
+                    raise RuntimeInterlockError("joint telemetry timestamp is invalid or from the future")
                 readings = {joint.name: joint for joint in telemetry.state.joints}
                 if payload.joint not in runtime.profile.joint_order:
                     raise RuntimeInterlockError("joint is not in the selected robot profile")
@@ -333,6 +342,14 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             except HTTPException:
                 raise
             except Exception as exc:
+                handle.last_safety_verdict = {
+                    "accepted": False,
+                    "reason": str(exc),
+                    "violations": [{"check": "runtime_rejection", "detail": str(exc)}],
+                    "checked_profile_version": runtime.profile.version,
+                    "checked_calibration_version": runtime.profile.calibration_version,
+                    "checked_at": time.time(),
+                }
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/stop")
@@ -341,7 +358,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                          gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         with handle.lock:
             try:
                 state = handle.runtime.adapter.get_robot_state()
@@ -369,7 +386,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         if handle.perception is None:
             return {
                 "available": False, "frozen": True,
@@ -408,7 +425,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                                  gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         if handle.calibration_store is None or handle.camera_id is None:
             return {"available": False, "reason": "calibration_store_not_configured"}
         try:
@@ -437,7 +454,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                                      gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
@@ -465,7 +482,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                                   gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
-        handle = handle_for(robot_id)
+        handle = handle_for(robot_id, operator)
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
