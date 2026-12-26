@@ -1023,7 +1023,9 @@ class TestVerifiedManipulationTasks:
         assert adapter.gripper_commands == []
 
     def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
-        client, adapter, registry, _session_id = make_manipulation_fixture([], tmp_path)
+        client, adapter, registry, _session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ], tmp_path)
         payload = make_pick_task_payload()
         del payload["step_plans"]["pick-red"]["gripper_command"]
         response = client.post(
