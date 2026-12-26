@@ -1065,3 +1065,60 @@ class TestVerifiedManipulationTasks:
         assert "explicit gripper close command" in response.json()["detail"]
         assert adapter.commands == []
 
+
+    def test_owner_disconnect_cancels_active_task_without_lock_inversion(self, tmp_path):
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ], tmp_path)
+        payload = make_pick_task_payload()
+        payload["step_plans"]["pick-red"]["trajectory"] = {
+            "joint_names": ["joint_1"],
+            "times": [0.0, 0.5, 1.0],
+            "positions": [[0.0], [0.05], [0.1]],
+        }
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(), json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        command_started = threading.Event()
+        release_command = threading.Event()
+        original_move = adapter.move_to_joint_positions
+        original_stop = adapter.stop
+
+        def blocking_move(positions, duration_s, command_id=None):
+            command_started.set()
+            assert release_command.wait(3.0)
+            return original_move(positions, duration_s, command_id)
+
+        def stop_and_release(mode=StopMode.HOLD):
+            original_stop(mode)
+            release_command.set()
+
+        adapter.move_to_joint_positions = blocking_move
+        adapter.stop = stop_and_release
+        execution_response = {}
+
+        def execute():
+            execution_response["response"] = client.post(
+                f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+                headers=headers(),
+                json={"session_id": session_id, "explicit_confirmation": True},
+            )
+
+        worker = threading.Thread(target=execute, daemon=True)
+        worker.start()
+        assert command_started.wait(2.0)
+        disconnected = client.post(
+            "/api/v1/robots/studio-test-arm/disconnect", headers=headers())
+        assert disconnected.status_code == 200, disconnected.text
+        worker.join(timeout=3.0)
+        assert not worker.is_alive(), "task request deadlocked during owner disconnect"
+        assert execution_response["response"].status_code == 200
+        assert execution_response["response"].json()["status"] == "blocked"
+        assert len(adapter.commands) == 1
+        assert adapter.connected is False
+        assert registry.get("studio-test-arm", "operator-a").runtime.state_machine.state.value == "disconnected"
+
