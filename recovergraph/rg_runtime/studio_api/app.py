@@ -452,6 +452,13 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "camera_id": artifact.camera_id,
                 "version": artifact.version,
                 "approved": artifact.approved,
+                "active_for_runtime": bool(
+                    artifact.approved
+                    and handle.runtime.profile.calibration_version == artifact.version
+                    and handle.perception is not None
+                    and handle.perception.calibration is not None
+                    and handle.perception.calibration.version == artifact.version
+                ),
                 "approved_by": artifact.approved_by,
                 "created_at": artifact.created_at,
                 "image_width": artifact.image_width,
