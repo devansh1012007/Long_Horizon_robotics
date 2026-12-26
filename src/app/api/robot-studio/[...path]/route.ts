@@ -65,9 +65,18 @@ async function proxy(req: Request, context: Context) {
     }
   }
 
+  const { path: segments } = await context.params;
+  if (!segments.length || segments[0] !== "robots"
+      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    return NextResponse.json({ error: "Unknown Robot Studio endpoint." }, { status: 404 });
+  }
+
+  const jogEndpoint = method === "POST" && segments.at(-1) === "jog-step";
+  const rateKey = jogEndpoint ? "jog" : method === "GET" ? "read" : "mutation";
+  const rateRule = method === "GET" || jogEndpoint ? RULES.read : RULES.heavy;
   const limit = rateLimit(
-    `robot-studio:${user.id}:${method}`,
-    RULES.read,
+    `robot-studio:${user.id}:${rateKey}`,
+    rateRule,
   );
   if (!limit.ok) {
     return NextResponse.json(
@@ -105,12 +114,6 @@ async function proxy(req: Request, context: Context) {
     );
   }
 
-  const { path: segments } = await context.params;
-  if (!segments.length || segments[0] !== "robots"
-      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
-    return NextResponse.json({ error: "Unknown Robot Studio endpoint." }, { status: 404 });
-  }
-
   let target: URL;
   try {
     target = new URL(`/api/v1/${segments.map(encodeURIComponent).join("/")}${new URL(req.url).search}`, configuredBase);
@@ -144,6 +147,7 @@ async function proxy(req: Request, context: Context) {
       method,
       headers,
       body,
+      redirect: "error",
       cache: "no-store",
       signal: AbortSignal.timeout(12_000),
     });
