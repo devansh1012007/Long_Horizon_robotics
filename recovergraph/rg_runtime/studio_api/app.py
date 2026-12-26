@@ -153,6 +153,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             if handle.runtime.state_machine.state.value != "disconnected":
                 return handle.detail()
             try:
@@ -168,12 +170,15 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             lease = handle.active_lease()
             if lease is not None and lease.user_id != operator:
                 raise HTTPException(
                     status_code=423,
                     detail="another operator holds the control lease; ask them to release it before disconnecting",
                 )
+            handle.disconnecting = True
             if handle.manipulation_manager is not None:
                 handle.manipulation_manager.request_stop()
             if lease is not None:
@@ -186,7 +191,11 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             handle.armed_session_id = None
         # Do not hold handle.lock while waiting for the runtime execution lock:
         # an in-flight segment may need the lease check callback to return.
-        handle.runtime.disconnect()
+        try:
+            handle.runtime.disconnect()
+        finally:
+            with handle.lock:
+                handle.disconnecting = False
         return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/control-lease")
