@@ -55,7 +55,7 @@ export function ManualControl({
     const wasActive = activeRef.current;
     activeRef.current = false;
     setJoggingJoint(null);
-    if (!wasActive && stopRequestRef.current) return stopRequestRef.current;
+    if (!wasActive) return stopRequestRef.current ?? Promise.resolve();
     const request = onStop().catch(() => undefined);
     stopRequestRef.current = request;
     await request;
@@ -74,8 +74,9 @@ export function ManualControl({
       mountedRef.current = false;
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
+      const wasActive = activeRef.current;
       activeRef.current = false;
-      void onStop().catch(() => undefined);
+      if (wasActive) void onStop().catch(() => undefined);
     };
   }, [onStop, stopJog]);
 
@@ -268,7 +269,7 @@ export function ManualControl({
             </div>
             <button
               type="button"
-              onClick={() => void stopJog()}
+              onClick={() => void onStop()}
               className="inline-flex items-center gap-2 rounded-md border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20"
             >
               <Square className="h-3 w-3 fill-current" /> Software stop
