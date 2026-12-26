@@ -1,13 +1,13 @@
 # RecoverGraph implementation progress
 
-Updated: 2026-12-25
+Updated: 2026-12-26
 
 ## Execution baseline
 
 - Repository: `devansh1012007/Long_Horizon_robotics`
-- Current work branch: `phase/m3-camera-perception`
-- M3 base: `phase/m2-local-esp32-runtime`
-- Dependency chain: M1 PR #12 → M2 PR #13 → M3 camera/perception work
+- Current work branch: `phase/m4-robot-studio`
+- M4 base: `phase/m3-camera-perception`
+- Dependency chain: M1 PR #12 → M2 PR #13 → M3 PR #14 → M4 Robot Studio
 - Plan of record: `recovergraph/docs/specs/robotics-platform-v0.1.md`
 - Migration reference: `recovergraph/docs/robotics/irobots-absorption-plan.md`
 - Camera integration guide: `recovergraph/docs/robotics/camera-perception.md`
@@ -82,11 +82,44 @@ Implemented on `phase/m3-camera-perception`; PR #14 is open and stacked on M2 PR
 - A calibration failure, stale frame, wrong resolution or wrong version blocks perception output from being used for motion review.
 - No claim is made that physical camera hardware, ArUco calibration, camera-to-arm extrinsics or closed-loop manipulation have been tested.
 
+## Milestone 4 — Robot Studio operator application
+
+Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review are pending.
+
+- [x] Added a separate Robot Studio app at `/studio`; the research console at `/` remains unchanged.
+- [x] Added operator navigation for Overview, Robots, Live Control, Calibration, Tasks, Automation, Executions, Recovery History, Device Settings and System Operations.
+- [x] Added owner/allow-list scoped robot registry; runtimes must be explicitly registered with trusted RecoverGraph user IDs.
+- [x] Added a FastAPI local gateway bound to `127.0.0.1`, with a high-entropy shared secret, server-side authenticated operator ID and no browser-visible gateway credential.
+- [x] Added a same-origin Next.js proxy that uses the existing application session and rejects non-loopback runtime URLs.
+- [x] Added live robot profile, adapter capability, fault, connection, telemetry and commissioning inspection. Missing device state is shown as missing.
+- [x] Added persisted camera-frame preview, freshness/quality/health metadata and detected-object readout; missing/unpersisted frames are explicitly frozen/unavailable.
+- [x] Added planar tabletop calibration workflow with measured pixel/workspace correspondence inputs, immutable pending fit, RMS display and separate operator approval. Resolution changes create a new version without deleting history.
+- [x] Added interactive articulated FK view with orbit/zoom and view presets; positions are computed from the selected profile's URDF and joint order. Workspace bounds are shown.
+- [x] Distinguished measured joint feedback from commanded setpoints throughout telemetry and viewer state. No open-loop physical jog without measured feedback.
+- [x] Added single-operator lease acquisition, periodic heartbeat, ownership checks, revalidation under the per-robot lock, expiry cleanup and lease release.
+- [x] Added explicit arming acknowledgement and bounded 120 ms hold-to-run joint jog slices that pass LocalRobotRuntime and the independent safety supervisor.
+- [x] Added stop on pointer release/cancel, visibility/focus loss and page exit. A separate software-stop action remains available.
+- [x] Added server-side future-telemetry, joint-order, profile limit, velocity, stale perception, camera calibration and hardware fault gates by reusing existing runtime/supervisor code.
+- [x] Added API tests for authentication, tenant isolation, exclusive leases, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval.
+- [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
+- [ ] CI verification — pending on the M4 pull request.
+- [ ] Physical camera, articulated arm, e-stop and ESP32 teleoperation validation — not performed.
+
+### M4 hardware and feature boundary
+
+- The local gateway only uses preconfigured runtime objects; a browser cannot choose serial ports, adapters, pins, actuator maps or commissioning files.
+- The Python gateway is loopback-only. The Next.js proxy is same-host; separate Docker containers do not satisfy the default loopback topology without an intentional host-network/process arrangement.
+- The camera panel shows persisted image frames; when observation persistence is not configured, a frame is not labelled live.
+- The viewer is a profile-driven forward-kinematics projection, not a mesh-based URDF renderer. It does not visualize collision meshes, planned-vs-measured trajectory overlays or a camera frustum.
+- Planar calibration is implemented. Camera intrinsics and 3D camera-to-robot extrinsics still need the M3 workflow and physical measurements.
+- Cartesian jog, gripper commands, task authoring, autonomous execution, execution ledger timeline and recovery history are not enabled in this milestone; the UI marks these workflows as unavailable rather than showing fabricated activity.
+- Browser software stop is not a physical emergency-stop circuit or remote reset.
+- No physical robot, camera, or actuator test is claimed.
+
 ## Next phases
 
-1. Milestone 4 — dedicated Robot Studio frontend, camera live view, calibration wizard UI, 3D articulated viewer, lease-gated manual controls and hold-to-run jog.
-2. Milestone 5 — end-to-end manipulation with camera outcome verification, diagnosis and recovery.
-3. Milestone 6 — second-arm/vendor adapter conformance and compatibility report.
+1. Milestone 5 — end-to-end manipulation with camera outcome verification, diagnosis and recovery.
+2. Milestone 6 — second-arm/vendor adapter conformance and compatibility report.
 
 ## Verification policy
 
