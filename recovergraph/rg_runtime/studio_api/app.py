@@ -11,8 +11,6 @@ import hmac
 import math
 import os
 import time
-import uuid
-from typing import Callable
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -20,10 +18,7 @@ from pydantic import BaseModel, Field
 
 from rg_perception.calibration import CalibrationError, CalibrationWizard
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
-from rg_runtime.local.runtime import (
-    RuntimeInterlockError,
-    RuntimeStateError,
-)
+from rg_runtime.local.runtime import RuntimeInterlockError
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
 from rg_runtime.sessions.lease import LeaseError
 
@@ -101,18 +96,6 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     status_code=401,
                 )
         return await call_next(request)
-
-    async def operator_id(
-        request: Request,
-        gateway_token: str | None = Header(default=None, alias="X-RG-Gateway-Token"),
-        operator: str | None = Header(default=None, alias="X-RG-Operator-ID"),
-    ) -> str:
-        if gateway_token is None or not hmac.compare_digest(
-                gateway_token, app.state.robot_studio.token):
-            raise HTTPException(status_code=401, detail="trusted application gateway required")
-        if not operator or len(operator) > 128:
-            raise HTTPException(status_code=401, detail="authenticated operator identity required")
-        return operator
 
     def handle_for(robot_id: str, user_id: str) -> RobotStudioHandle:
         try:
