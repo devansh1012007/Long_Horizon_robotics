@@ -289,19 +289,26 @@ class RobotStudioRegistry:
             handle = self._handles.pop(robot_id, None)
         if handle is None:
             return
-        with handle.lock:
-            lease = handle.active_lease()
-            if lease is not None:
-                try:
-                    handle.runtime.stop()
-                except Exception:
-                    pass
-                handle.lease_manager.release(lease)
-            handle.armed_session_id = None
-            handle.runtime.disconnect()
-        if handle.perception is not None:
-            with handle.perception_lock:
-                handle.perception.stop()
+        try:
+            with handle.lock:
+                lease = handle.active_lease()
+                if lease is not None:
+                    try:
+                        handle.runtime.stop()
+                    except Exception:
+                        pass
+                    handle.lease_manager.release(lease)
+                handle.armed_session_id = None
+                handle.runtime.disconnect()
+        finally:
+            if handle.perception is not None:
+                with handle.perception_lock:
+                    try:
+                        handle.perception.stop()
+                    except Exception:
+                        # Registry removal must not leak a camera worker if
+                        # the source has already failed or disconnected.
+                        pass
 
     def get(self, robot_id: str, user_id: str) -> RobotStudioHandle:
         with self._lock:
