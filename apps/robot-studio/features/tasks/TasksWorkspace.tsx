@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleDot,
-  Clock3,
   FileJson,
   Play,
   RefreshCw,
@@ -101,7 +100,6 @@ function examplePlan(robot: RobotDetail): string {
 }
 
 function StepCard({
-  task,
   step,
   canExecute,
   busy,
@@ -109,7 +107,6 @@ function StepCard({
   onRevalidate,
   onRecoverReview,
 }: {
-  task: ManipulationTask;
   step: ManipulationTaskStep;
   canExecute: boolean;
   busy: boolean;
@@ -245,6 +242,12 @@ export function TasksWorkspace({
   const robotId = robot.robot.id;
 
   const canExecute = connected && Boolean(leaseSession) && calibrationActive && cameraAvailable;
+  const prerequisites: Array<[string, boolean]> = [
+    ["Local robot connected", connected],
+    ["Active operator control lease", Boolean(leaseSession)],
+    ["Approved calibration loaded by runtime", calibrationActive],
+    ["Fresh camera preview available", cameraAvailable],
+  ];
 
   const refresh = useCallback(async (quiet = false) => {
     if (inFlight.current) return;
@@ -378,12 +381,7 @@ export function TasksWorkspace({
             <h3 className="text-sm font-semibold text-slate-100">Motion prerequisites</h3>
           </div>
           <div className="mt-3 space-y-2">
-            {[
-              ["Local robot connected", connected],
-              ["Active operator control lease", Boolean(leaseSession)],
-              ["Approved calibration loaded by runtime", calibrationActive],
-              ["Fresh camera preview available", cameraAvailable],
-            ].map(([label, ok]) => (
+            {prerequisites.map(([label, ok]) => (
               <div key={String(label)} className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-slate-400">{label}</span>
                 <span className={ok ? "text-emerald-300" : "text-amber-200"}>{ok ? "READY" : "REQUIRED"}</span>
@@ -444,7 +442,6 @@ export function TasksWorkspace({
                   {task.steps.map((step) => (
                     <StepCard
                       key={step.step_id}
-                      task={task}
                       step={step}
                       canExecute={canExecute}
                       busy={busy}
