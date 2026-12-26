@@ -91,8 +91,10 @@ ROBOT_STUDIO_BOOTSTRAP=my_robot_host:build_registry
 ```
 
 Implement `build_registry()` in a trusted local module. It must construct
-and connect only the adapters intended for this host, then register each
-runtime with the exact RecoverGraph user IDs allowed to inspect/control it:
+only the adapters intended for this host, start the camera/perception service,
+and register each runtime with the exact RecoverGraph user IDs allowed to
+inspect/control it. The robot adapter itself remains disconnected until an
+authorized operator uses **Connect** in Robot Studio:
 
 ```python
 from rg_runtime.studio_api import RobotStudioRegistry
@@ -153,6 +155,7 @@ host-network arrangement rather than opening the robot gateway to the LAN.
 3. A single operator acquires the per-robot manual lease. The page renews it
    periodically; lease expiry or release blocks further commands.
 4. Manual control requires a separate explicit arming acknowledgement.
+   Merely registering a runtime does not connect or arm its robot adapter.
 5. A jog is a 120 ms bounded joint-space trajectory slice, with position,
    velocity, telemetry and local supervisor checks. Releasing the control,
    pointer cancellation, browser focus loss or page exit requests software
