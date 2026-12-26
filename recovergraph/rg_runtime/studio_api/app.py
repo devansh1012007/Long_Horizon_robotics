@@ -398,42 +398,38 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "camera_health": None, "frame": None, "image_data_url": None,
             }
         with handle.lock:
-            observation = handle.perception.observe()
+            frame, preview_error, camera_health = handle.perception.preview()
             image_data_url = None
-            if observation.observation_record_id and handle.perception.observation_store:
+            if frame is not None:
                 try:
-                    archived = handle.perception.observation_store.load(
-                        handle.camera_id or observation.frame["camera_id"],
-                        observation.observation_record_id,
-                    )
                     import cv2
-                    bgr = cv2.cvtColor(archived["image"], cv2.COLOR_RGB2BGR)
-                    ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    bgr = cv2.cvtColor(frame.image, cv2.COLOR_RGB2BGR)
+                    ok, encoded = cv2.imencode(
+                        ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82]
+                    )
                     if ok:
                         image_data_url = "data:image/jpeg;base64," + base64.b64encode(
-                            encoded.tobytes()).decode("ascii")
-                except (ImportError, ObservationStoreError, KeyError, ValueError):
-                    image_data_url = None
+                            encoded.tobytes()
+                        ).decode("ascii")
+                    else:
+                        preview_error = "camera_frame_encoding_failed"
+                except (ImportError, ValueError):
+                    preview_error = "camera_frame_encoding_unavailable"
+        available = frame is not None and image_data_url is not None
         return {
-            "available": bool(
-                observation.camera_available and observation.accepted_frame
-                and image_data_url is not None
+            "available": available,
+            "frozen": not available,
+            "preview_only": True,
+            "reason": preview_error or (
+                None if available else "camera_frame_preview_unavailable"
             ),
-            "frozen": not bool(
-                observation.camera_available and observation.accepted_frame
-                and image_data_url is not None
-            ),
-            "reason": (
-                observation.reason
-                or observation.persistence_error
-                or ("no persisted camera image is available for preview"
-                    if observation.accepted_frame and image_data_url is None
-                    else None)
-            ),
-            "camera_health": observation.camera_health,
-            "frame": observation.frame,
+            "camera_health": camera_health,
+            "frame": frame.to_dict() if frame is not None else None,
             "image_data_url": image_data_url,
-            "objects": [d.to_dict() for d in observation.detections],
+            # The preview path deliberately does not invoke the detector. A
+            # persisted perception sample is created only by observe() for
+            # motion review, never merely because this panel is polling.
+            "objects": [],
         }
 
     @app.get("/api/v1/robots/{robot_id}/calibration")
