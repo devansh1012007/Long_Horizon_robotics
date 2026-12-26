@@ -13,6 +13,28 @@ async function proxy(req: Request, context: Context) {
     return NextResponse.json({ error: "Method not supported." }, { status: 405 });
   }
 
+  if (method !== "GET") {
+    const origin = req.headers.get("origin");
+    const fetchSite = req.headers.get("sec-fetch-site");
+    const contentType = req.headers.get("content-type")?.toLowerCase() ?? "";
+    let sameOrigin = false;
+    try {
+      sameOrigin = Boolean(origin) && new URL(origin!).origin === new URL(req.url).origin;
+    } catch {
+      sameOrigin = false;
+    }
+    if (
+      !sameOrigin ||
+      fetchSite === "cross-site" ||
+      !contentType.startsWith("application/json")
+    ) {
+      return NextResponse.json(
+        { error: "Robot Studio mutations require a same-origin JSON request." },
+        { status: 403 },
+      );
+    }
+  }
+
   const limit = rateLimit(
     `robot-studio:${user.id}:${method}`,
     RULES.read,
