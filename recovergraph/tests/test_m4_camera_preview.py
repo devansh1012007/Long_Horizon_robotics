@@ -87,14 +87,14 @@ def test_preview_rejects_stale_or_future_frames():
     stale_service, stale_detector = make_service(stale_camera)
     stale_frame, stale_reason, _ = stale_service.preview()
     assert stale_frame is None
-    assert stale_reason == "stale_frame"
+    assert stale_reason == "camera_frame_stale"
     assert stale_detector.calls == 0
 
     future_camera = PreviewCamera(timestamp_offset_s=2.0)
     future_service, _ = make_service(future_camera)
     future_frame, future_reason, _ = future_service.preview()
     assert future_frame is None
-    assert future_reason == "future_frame"
+    assert future_reason == "camera_timestamp_invalid"
 
 
 def test_preview_obeys_approved_calibration_gate_before_camera_capture():
