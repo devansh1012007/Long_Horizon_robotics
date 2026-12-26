@@ -24,7 +24,8 @@ console at `/`, but reuses its authenticated user session.
   action. Approval does not silently activate a calibration version; the trusted
   host must load it into PerceptionService and align the robot profile version.
 - Exclusive control lease with 128-bit session IDs, heartbeat, expiry handoff cleanup and explicit arming acknowledgement.
-- Bounded hold-to-run joint jog slices with release/focus-loss software stop.
+- Bounded hold-to-run joint jog slices with pointer or keyboard hold/release,
+  blur/focus-loss and visibility-change software stop.
 - Local-runtime loopback gateway with server-side app-session authentication,
   a per-runtime user allow-list and no browser-supplied serial/adapter creation.
 
@@ -158,8 +159,8 @@ host-network arrangement rather than opening the robot gateway to the LAN.
    Merely registering a runtime does not connect or arm its robot adapter.
 5. A jog is a 120 ms bounded joint-space trajectory slice, with position,
    velocity, telemetry and local supervisor checks. Releasing the control,
-   pointer cancellation, browser focus loss or page exit requests software
-   stop. The device/runtime watchdog remains a separate backstop.
+   pointer/keyboard release or cancellation, browser focus loss or page exit
+   requests software stop. The device/runtime watchdog remains a separate backstop.
 6. Physical jog is blocked when the hardware adapter does not declare measured
    joint feedback. Commanded servo setpoints are not rendered as measured
    robot pose.
