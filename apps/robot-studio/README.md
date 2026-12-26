@@ -15,7 +15,7 @@ console at `/`, but reuses its authenticated user session.
   viewer, joint telemetry and safety interlocks.
 - Interactive orbit/zoom views of forward-kinematic joint frames and profile
   workspace bounds.
-- Calibration/freshness-gated live camera preview. Preview polling does not run
+- Freshness/quality/registered-camera-identity-gated live camera preview. Preview polling does not run
   detection or write the observation archive; missing or stale frames are
   explicitly shown as unavailable/frozen; no sample image is substituted.
 - Planar tabletop calibration wizard: measured pixel/workspace point pairs,
