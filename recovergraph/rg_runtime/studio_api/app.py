@@ -191,9 +191,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
-        if not handle.runtime.diagnostics().get("connected"):
-            raise HTTPException(status_code=409, detail="connect the local robot before requesting control")
         with handle.lock:
+            if not handle.runtime.diagnostics().get("connected"):
+                raise HTTPException(status_code=409, detail="connect the local robot before requesting control")
             try:
                 lease = handle.lease_manager.acquire(
                     robot_id, operator, mode=payload.mode, ttl_s=payload.ttl_s)
@@ -446,7 +446,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.calibration_store is None or handle.camera_id is None:
             return {"available": False, "reason": "calibration_store_not_configured"}
         try:
-            artifact = handle.calibration_store.load_current(handle.camera_id)
+            with handle.lock:
+                artifact = handle.calibration_store.load_current(handle.camera_id)
+                versions = handle.calibration_store.versions(handle.camera_id)
             return {
                 "available": True,
                 "camera_id": artifact.camera_id,
@@ -460,10 +462,12 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "usable_for_3d_perception": artifact.usable_for_3d_perception,
                 "homography_rms_m": artifact.homography.rms_m if artifact.homography else None,
                 "extrinsics_rms_m": artifact.extrinsics_rms_m,
-                "versions": handle.calibration_store.versions(handle.camera_id),
+                "versions": versions,
             }
         except CalibrationError as exc:
-            return {"available": False, "reason": str(exc), "versions": handle.calibration_store.versions(handle.camera_id)}
+            with handle.lock:
+                versions = handle.calibration_store.versions(handle.camera_id)
+            return {"available": False, "reason": str(exc), "versions": versions}
 
     @app.post("/api/v1/robots/{robot_id}/calibration/fit-planar")
     async def fit_planar_calibration(robot_id: str, payload: PlanarCalibrationRequest,
@@ -475,26 +479,44 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
-            wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
-            current = None
-            try:
-                current = handle.calibration_store.load_current(handle.camera_id)
-            except CalibrationError:
+            with handle.lock:
+                if len(payload.image_points) != len(payload.world_points):
+                    raise CalibrationError("image_points and world_points must have the same number of rows")
+                for pixel, world in zip(payload.image_points, payload.world_points):
+                    if len(pixel) != 2 or len(world) != 2:
+                        raise CalibrationError("each image/world correspondence must be a 2D point")
+                    values = [float(pixel[0]), float(pixel[1]), float(world[0]), float(world[1])]
+                    if not all(math.isfinite(value) for value in values):
+                        raise CalibrationError("calibration correspondences must be finite")
+                    px, py, wx, wy = values
+                    if not (0.0 <= px < payload.image_width
+                            and 0.0 <= py < payload.image_height):
+                        raise CalibrationError("image point lies outside the supplied camera frame dimensions")
+                    if not handle.runtime.profile.workspace.contains(
+                        [wx, wy, payload.table_z]
+                    ):
+                        raise CalibrationError("workspace point lies outside the selected robot profile bounds")
+
+                wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
                 current = None
-            if current is not None and (
-                current.image_width != payload.image_width
-                or current.image_height != payload.image_height
-            ):
-                # Resolution changes create a new version while preserving
-                # the prior approved artifact in the store.
-                wizard.reset_capture_state()
-            artifact = wizard.fit_tabletop(
-                payload.image_points, payload.world_points,
-                image_width=payload.image_width,
-                image_height=payload.image_height,
-                table_z=payload.table_z,
-                approve=False,
-            )
+                try:
+                    current = handle.calibration_store.load_current(handle.camera_id)
+                except CalibrationError:
+                    current = None
+                if current is not None and (
+                    current.image_width != payload.image_width
+                    or current.image_height != payload.image_height
+                ):
+                    # Resolution changes create a new version while preserving
+                    # the prior approved artifact in the store.
+                    wizard.reset_capture_state()
+                artifact = wizard.fit_tabletop(
+                    payload.image_points, payload.world_points,
+                    image_width=payload.image_width,
+                    image_height=payload.image_height,
+                    table_z=payload.table_z,
+                    approve=False,
+                )
             return {
                 "available": True, "approved": False,
                 "version": artifact.version,
@@ -515,8 +537,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
-            wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
-            artifact = wizard.approve_current(operator)
+            with handle.lock:
+                wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
+                artifact = wizard.approve_current(operator)
             return {
                 "available": True, "approved": True,
                 "version": artifact.version,
