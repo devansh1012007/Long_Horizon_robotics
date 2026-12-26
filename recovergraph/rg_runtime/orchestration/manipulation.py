@@ -106,6 +106,11 @@ class ManipulationTaskManager:
         self.max_trajectory_points = max_trajectory_points
         self._runs: dict[str, TaskRun] = {}
         self._lock = threading.RLock()
+        self._cancel_event = threading.Event()
+
+    def request_stop(self) -> None:
+        """Signal an active step to stop between bounded trajectory segments."""
+        self._cancel_event.set()
 
     @staticmethod
     def _finite_vector(values, length: int, label: str) -> tuple[float, ...]:
@@ -433,9 +438,11 @@ class ManipulationTaskManager:
         *,
         explicit_confirmation: bool,
         recovery_action: str | None = None,
+        motion_guard=None,
     ) -> dict:
         if explicit_confirmation is not True:
             raise ManipulationTaskError("each task step requires explicit operator confirmation")
+        self._cancel_event.clear()
         run = self._get(owner_id, task_id)
         with self._lock:
             step_state = run.steps.get(step_id)
@@ -482,6 +489,17 @@ class ManipulationTaskManager:
                     "verified task motion requires runtime IDLE; clear faults locally before continuing")
             self._validate_start_state(trajectory)
             pre, scene = self._capture()
+            if self._cancel_event.is_set():
+                step_state.status = "blocked"
+                step_state.last_outcome = {
+                    "verified": False,
+                    "reason": "operator_stop_before_motion",
+                    "recovery_required": False,
+                }
+                run.status = "blocked"
+                return self._snapshot(run)
+            if motion_guard is not None:
+                motion_guard()
             step_state.status = "executing"
             step_state.attempts += 1
             if recovery_action is not None:
@@ -491,7 +509,12 @@ class ManipulationTaskManager:
             try:
                 self.runtime.arm(owner_id, explicit_confirmation=True)
                 result = self.runtime.execute_joint_trajectory(
-                    trajectory, operator_id=owner_id, scene=scene)
+                    trajectory,
+                    operator_id=owner_id,
+                    scene=scene,
+                    cancel_event=self._cancel_event,
+                    motion_guard=motion_guard,
+                )
             except Exception as exc:
                 if self.runtime.state_machine.state.value == "armed":
                     try:
