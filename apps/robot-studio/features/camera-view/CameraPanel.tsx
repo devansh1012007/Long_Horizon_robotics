@@ -52,7 +52,7 @@ export function CameraPanel({ snapshot, loading = false, compact = false }: Prop
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={snapshot.image_data_url}
-            alt="Latest archived robot camera frame"
+            alt="Current validated robot camera frame"
             className="h-full w-full object-contain"
           />
         ) : (
