@@ -177,12 +177,29 @@ class ManipulationTaskManager:
             raise ManipulationTaskError("expected_effect.lift_height_m must be finite")
         if predicate == "object_lifted" and lift_height <= 0:
             raise ManipulationTaskError("lift_height_m must be positive")
+        object_class = subgoal.args.get("obj")
+        if object_class is not None and (
+            not isinstance(object_class, str) or not object_class.strip()
+        ):
+            raise ManipulationTaskError("subgoal obj must be a non-empty object class name")
+        if subgoal.skill == "pick" and object_class:
+            if f"holding({object_class})" not in subgoal.eff:
+                raise ManipulationTaskError(
+                    "pick subgoal must declare holding(obj) in its effects")
+            if predicate != "object_lifted":
+                raise ManipulationTaskError(
+                    "pick verification must use the object_lifted predicate")
         expected_effect = ExpectedEffect(
             object_id=object_id.strip(),
             predicate=predicate,
             target_pose=target_pose,
             tolerance_m=tolerance,
             lift_height_m=lift_height,
+            class_name=object_class,
+            require_gripper_holding=bool(
+                subgoal.skill == "pick" and object_class
+                and f"holding({object_class})" in subgoal.eff
+            ),
         )
         trajectory = self._trajectory(raw.get("trajectory"), label=subgoal.id)
         recovery_raw = raw.get("recovery_trajectories", {})
@@ -326,6 +343,69 @@ class ManipulationTaskManager:
         )
         return observation, scene
 
+    def _check_preconditions(self, subgoal, observation) -> None:
+        """Verify supported predicates from current camera and robot state.
+
+        Unknown predicates are rejected. This prevents an unobserved
+        assumption from being treated as true.
+        """
+        tracks = [
+            track for track in observation.tracks
+            if bool(getattr(track, "visible", True))
+            and math.isfinite(float(getattr(track, "confidence", 0.0)))
+            and float(getattr(track, "confidence", 0.0)) >= self.verification_confidence
+        ]
+        raw_gripper = self.runtime.adapter.get_robot_state().gripper
+        gripper_state = (
+            str(raw_gripper.state).lower()
+            if raw_gripper is not None and isinstance(raw_gripper.state, str)
+            else None
+        )
+        for predicate in subgoal.pre:
+            if predicate == "gripper_empty":
+                if gripper_state not in {"open", "empty"}:
+                    raise ManipulationTaskError(
+                        "precondition gripper_empty is not confirmed by device telemetry")
+                continue
+            if not isinstance(predicate, str) or "(" not in predicate or not predicate.endswith(")"):
+                raise ManipulationTaskError(
+                    f"unsupported task precondition {predicate!r}; no motion is authorized")
+            head, raw_args = predicate.split("(", 1)
+            args = [part.strip() for part in raw_args[:-1].split(",")]
+            if len(args) != 1 or not args[0]:
+                raise ManipulationTaskError(f"invalid task precondition {predicate!r}")
+            object_class = args[0]
+            candidates = [
+                track for track in tracks
+                if getattr(track, "class_name", None) == object_class
+            ]
+            if head == "reachable":
+                if not candidates:
+                    raise ManipulationTaskError(
+                        f"precondition reachable({object_class}) is not confirmed by a fresh visible track")
+                lower = np.asarray(self.runtime.profile.workspace.min, dtype=float)
+                upper = np.asarray(self.runtime.profile.workspace.max, dtype=float)
+                reachable = False
+                for track in candidates:
+                    position = np.asarray(track.position, dtype=float)
+                    if (position.shape == (3,) and np.all(np.isfinite(position))
+                            and np.all(position >= lower) and np.all(position <= upper)):
+                        reachable = True
+                        break
+                if not reachable:
+                    raise ManipulationTaskError(
+                        f"precondition reachable({object_class}) is outside the configured workspace")
+                continue
+            if head == "holding":
+                held = gripper_state == "holding" and any(
+                    float(track.position[2]) >= 0.05 for track in candidates
+                )
+                if not held:
+                    raise ManipulationTaskError(
+                        f"precondition holding({object_class}) is not confirmed by gripper and camera")
+                continue
+            raise ManipulationTaskError(
+                f"unsupported task precondition {predicate!r}; no motion is authorized")
     def _validate_start_state(self, trajectory: JointTrajectory) -> None:
         runtime = self.runtime
         runtime._require_connected()
@@ -489,6 +569,7 @@ class ManipulationTaskManager:
                     "verified task motion requires runtime IDLE; clear faults locally before continuing")
             self._validate_start_state(trajectory)
             pre, scene = self._capture()
+            self._check_preconditions(run.graph.subgoal(step_id), pre)
             if self._cancel_event.is_set():
                 step_state.status = "blocked"
                 step_state.last_outcome = {
@@ -546,6 +627,11 @@ class ManipulationTaskManager:
                     now=time.time(),
                     max_observation_age_s=self.observation_max_age_s,
                     min_confidence=self.verification_confidence,
+                    gripper_state=(
+                        self.runtime.adapter.get_robot_state().gripper.state
+                        if self.runtime.adapter.get_robot_state().gripper is not None
+                        else None
+                    ),
                 )
             except Exception as exc:
                 observation_error = f"{type(exc).__name__}: {exc}"
