@@ -339,7 +339,10 @@ export default function RobotStudioApp() {
   const faulted = Boolean(selected?.diagnostics.fault_active || selected?.state?.fault_active);
   const estop = Boolean(selected?.diagnostics.emergency_stop || selected?.state?.emergency_stop);
   const cameraOk = Boolean(camera?.available && !camera.frozen);
-  const calibrationOk = Boolean(calibration?.available && calibration.approved);
+  const calibrationApproved = Boolean(calibration?.available && calibration.approved);
+  const calibrationOk = Boolean(
+    calibrationApproved && calibration?.active_for_runtime,
+  );
 
   if (loading) {
     return (
@@ -461,7 +464,10 @@ export default function RobotStudioApp() {
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <StatusPill label={connected ? "CONNECTED" : "DISCONNECTED"} tone={connected ? "green" : "muted"} />
                 <StatusPill label={cameraOk ? "CAMERA LIVE" : "CAMERA OFFLINE"} tone={cameraOk ? "green" : "amber"} />
-                <StatusPill label={calibrationOk ? "CALIBRATED" : "CALIBRATION REQUIRED"} tone={calibrationOk ? "green" : "amber"} />
+                <StatusPill
+                  label={calibrationOk ? "CALIBRATED" : calibrationApproved ? "APPROVED · NOT ACTIVE" : "CALIBRATION REQUIRED"}
+                  tone={calibrationOk ? "green" : "amber"}
+                />
                 <button type="button" onClick={() => void loadRobots()} disabled={refreshing} aria-label="Refresh robot state" className="ml-1 rounded-md border border-slate-700 p-2 text-slate-400 hover:border-slate-500 hover:text-slate-100 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /></button>
                 {estop && <span className="flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[10px] font-semibold text-rose-300"><ShieldAlert className="h-3 w-3" /> E-STOP ASSERTED</span>}
                 {faulted && <span className="flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[10px] text-rose-300"><AlertTriangle className="h-3 w-3" /> FAULT</span>}
@@ -665,7 +671,7 @@ function Overview({
                 <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Environment</span><span className="font-mono text-slate-200">{selected.diagnostics.environment}</span></div>
                 <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Telemetry age</span><span className="font-mono text-slate-200">{formatAge(selected.diagnostics.telemetry_age_s)}</span></div>
                 <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Camera</span><span className={camera?.available ? "font-mono text-emerald-300" : "font-mono text-slate-500"}>{camera?.available ? "FRAME ACCEPTED" : "UNAVAILABLE"}</span></div>
-                <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Calibration</span><span className={calibration?.approved ? "font-mono text-emerald-300" : "font-mono text-amber-300"}>{calibration?.approved ? `APPROVED v${calibration.version}` : "NOT APPROVED"}</span></div>
+                <div className="flex items-center justify-between text-xs"><span className="text-slate-500">Calibration</span><span className={calibration?.approved ? "font-mono text-emerald-300" : "font-mono text-amber-300"}>{calibration?.active_for_runtime ? `ACTIVE v${calibration.version}` : calibration?.approved ? `APPROVED v${calibration.version} · NOT ACTIVE` : "NOT APPROVED"}</span></div>
                 <button type="button" onClick={() => onSelect(selected.robot.id)} className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-md bg-cyan-500 px-3 py-2.5 text-xs font-semibold text-slate-950 hover:bg-cyan-300">Open live workspace <ArrowUpRight className="h-3.5 w-3.5" /></button>
               </div>
             ) : <p className="mt-4 text-xs text-slate-500">Select a registered robot.</p>}
