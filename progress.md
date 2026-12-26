@@ -92,7 +92,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added a FastAPI local gateway bound to `127.0.0.1`, with a high-entropy shared secret, server-side authenticated operator ID and no browser-visible gateway credential.
 - [x] Added a same-origin Next.js proxy that uses the existing application session, requires exact same-origin JSON mutations, and rejects non-loopback runtime URLs.
 - [x] Added live robot profile, adapter capability, fault, connection, telemetry and commissioning inspection. Missing device state is shown as missing.
-- [x] Added a display-only live camera preview with freshness/quality/health checks; preview polling does not run detections or write the observation archive. Missing/stale frames are explicitly frozen/unavailable.
+- [x] Added a display-only live camera preview with freshness/quality/registered-camera-identity checks; it can show the camera before initial calibration. Preview polling does not run detections or write the observation archive. Motion review remains calibration-gated and persisted.
 - [x] Added planar tabletop calibration workflow with measured pixel/workspace correspondence inputs, immutable pending fit, RMS display and separate operator approval. Resolution changes create a new version without deleting history.
 - [x] Added interactive articulated FK view with orbit/zoom and view presets; positions are computed from the selected profile's URDF and joint order. Workspace bounds are shown.
 - [x] Distinguished measured joint feedback from commanded setpoints throughout telemetry and viewer state. No open-loop physical jog without measured feedback.
