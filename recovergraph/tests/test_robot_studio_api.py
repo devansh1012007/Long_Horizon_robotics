@@ -183,6 +183,43 @@ class TestRobotRegistryAndLease:
         assert connected.status_code == 200
         assert connected.json()["diagnostics"]["connected"] is True
 
+    def test_expired_armed_lease_is_disarmed_before_new_operator_acquires(self):
+        client, _, registry = make_client()
+        client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
+
+        first = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers("operator-a"),
+            json={"mode": "manual", "ttl_s": 10},
+        )
+        assert first.status_code == 200
+        first_session = first.json()["lease"]["session_id"]
+        assert len(first_session.removeprefix("sess-")) == 32
+
+        armed = client.post(
+            "/api/v1/robots/studio-test-arm/arm",
+            headers=headers("operator-a"),
+            json={"session_id": first_session, "explicit_confirmation": True},
+        )
+        assert armed.status_code == 200
+        handle = registry.get("studio-test-arm", "operator-a")
+        assert handle.armed_session_id == first_session
+        assert handle.runtime.state_machine.state.value == "armed"
+
+        expired = handle.lease_manager.active("studio-test-arm")
+        assert expired is not None
+        expired.expires_at = time.time() - 1.0
+
+        second = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers("operator-b"),
+            json={"mode": "manual", "ttl_s": 10},
+        )
+        assert second.status_code == 200
+        assert second.json()["lease"]["user_id"] == "operator-b"
+        assert handle.armed_session_id is None
+        assert handle.runtime.state_machine.state.value == "idle"
+
     def test_one_operator_lease_blocks_a_second_operator(self):
         client, _, _ = make_client()
         client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
