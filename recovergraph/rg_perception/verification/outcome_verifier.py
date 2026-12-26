@@ -86,6 +86,8 @@ def verify_observation(
             raise ValueError(f"{name} must be finite")
     if max_observation_age_s <= 0 or future_tolerance_s < 0:
         raise ValueError("observation age limits must be positive")
+    if expected.required_gripper_state not in {None, "open", "closed", "holding", "empty"}:
+        raise ValueError("required_gripper_state is not supported")
     if not 0.5 <= min_confidence <= 1.0:
         raise ValueError("min_confidence must be in [0.5, 1]")
 
@@ -192,7 +194,11 @@ def verify_observation(
     elif not predicate_match:
         reason = "expected_predicate_not_satisfied"
     elif not gripper_ok:
-        reason = "gripper_does_not_report_holding"
+        reason = (
+            "gripper_state_does_not_match_expected"
+            if expected.required_gripper_state is not None
+            else "gripper_does_not_report_holding"
+        )
         hypotheses.append("f_miss")
 
     hypotheses = [h for h in hypotheses if h in FAULTS or h == "stale_perception"]
