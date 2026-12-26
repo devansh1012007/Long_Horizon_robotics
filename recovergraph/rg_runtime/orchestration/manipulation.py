@@ -822,11 +822,28 @@ class ManipulationTaskManager:
                 verification_dict["reason"] = observation_error
 
             if verified:
-                self._record_verification(
-                    result.execution_id, step_id, skill_label,
-                    post.observation_record_id, verification_dict,
-                    None, None, [], None,
-                )
+                try:
+                    self._record_verification(
+                        result.execution_id, step_id, skill_label,
+                        post.observation_record_id, verification_dict,
+                        None, None, [], None,
+                    )
+                except OSError as exc:
+                    # Physical action and visual verification are not enough:
+                    # the result is not declared verified unless evidence is
+                    # durable in the execution ledger.
+                    step_state.status = "blocked"
+                    step_state.last_outcome = {
+                        "execution_id": result.execution_id,
+                        "verified": False,
+                        "reason": "verification_ledger_persistence_failed",
+                        "detail": str(exc),
+                        "observation_record_id": post.observation_record_id,
+                        "recovery_required": False,
+                    }
+                    run.status = "blocked"
+                    run.last_failure = {"step_id": step_id, **step_state.last_outcome}
+                    return self._snapshot(run)
                 step_state.status = "verified"
                 step_state.last_outcome = {
                     "execution_id": result.execution_id,
@@ -869,15 +886,28 @@ class ManipulationTaskManager:
                 stale_subgoals=stale_steps,
             )
             recovery_dict = decision.to_dict()
-            self._record_verification(
-                result.execution_id, step_id, skill_label,
-                post.observation_record_id if post is not None else None,
-                verification_dict,
-                diagnosis.to_dict(),
-                recovery_dict,
-                stale_steps,
-                "expected_effect_not_verified",
-            )
+            try:
+                self._record_verification(
+                    result.execution_id, step_id, skill_label,
+                    post.observation_record_id if post is not None else None,
+                    verification_dict,
+                    diagnosis.to_dict(),
+                    recovery_dict,
+                    stale_steps,
+                    "expected_effect_not_verified",
+                )
+            except OSError as exc:
+                step_state.status = "blocked"
+                step_state.last_outcome = {
+                    "execution_id": result.execution_id,
+                    "verified": False,
+                    "reason": "diagnosis_ledger_persistence_failed",
+                    "detail": str(exc),
+                    "recovery_required": False,
+                }
+                run.status = "blocked"
+                run.last_failure = {"step_id": step_id, **step_state.last_outcome}
+                return self._snapshot(run)
             step_state.status = "recovery_required"
             step_state.last_outcome = {
                 "execution_id": result.execution_id,
