@@ -265,6 +265,7 @@ class LocalRobotRuntime:
         operator_id: str,
         scene=None,
         cancel_event=None,
+        motion_guard=None,
     ) -> RuntimeExecutionResult:
         self._require_connected()
         self._require_fresh_telemetry()
@@ -324,6 +325,8 @@ class LocalRobotRuntime:
             for index in range(1, len(trajectory.times)):
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeInterlockError("trajectory cancelled by operator stop")
+                if motion_guard is not None:
+                    motion_guard()
                 self._require_connected()
                 self._require_fresh_telemetry()
                 duration_s = float(
