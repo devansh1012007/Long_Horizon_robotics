@@ -954,3 +954,83 @@ class TestVerifiedManipulationTasks:
         assert len(adapter.commands) == 1, "later trajectory segments must not execute after stop"
         assert adapter.stop_count >= 1
         assert registry.get("studio-test-arm", "operator-a").runtime.state_machine.state.value == "paused"
+
+    def test_pick_requires_durable_ledger_before_any_motion(self):
+        client, adapter, registry = make_client()
+        handle = registry.get("studio-test-arm", "operator-a")
+        handle.runtime.profile.gripper = GripperSpec(
+            type="parallel_jaw", max_width=0.08, min_width=0.0)
+        adapter.gripper_supported = True
+        perception = FakeTaskPerception([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ])
+        handle.perception = perception
+        handle.manipulation_manager = ManipulationTaskManager(
+            handle.runtime, perception, perception_lock=handle.perception_lock)
+        client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
+        lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers(), json={"mode": "manual", "ttl_s": 15},
+        ).json()["lease"]
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(), json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        denied = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": lease["session_id"], "explicit_confirmation": True},
+        )
+        assert denied.status_code == 409
+        assert "durable per-robot ledger_path" in denied.json()["detail"]
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
+    def test_missing_gripper_capability_blocks_pick_before_arm_trajectory(self, tmp_path):
+        client, adapter, registry = make_client()
+        handle = registry.get("studio-test-arm", "operator-a")
+        handle.runtime.ledger_path = tmp_path / "execution.jsonl"
+        handle.runtime.profile.gripper = GripperSpec(
+            type="parallel_jaw", max_width=0.08, min_width=0.0)
+        adapter.gripper_supported = False
+        perception = FakeTaskPerception([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ])
+        handle.perception = perception
+        handle.manipulation_manager = ManipulationTaskManager(
+            handle.runtime, perception, perception_lock=handle.perception_lock)
+        client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
+        lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers(), json={"mode": "manual", "ttl_s": 15},
+        ).json()["lease"]
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(), json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        denied = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": lease["session_id"], "explicit_confirmation": True},
+        )
+        assert denied.status_code == 409
+        assert "does not declare gripper capability" in denied.json()["detail"]
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
+    def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
+        client, adapter, registry, _session_id = make_manipulation_fixture([], tmp_path)
+        payload = make_pick_task_payload()
+        del payload["step_plans"]["pick-red"]["gripper_command"]
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(), json=payload,
+        )
+        assert response.status_code == 422
+        assert "explicit gripper close command" in response.json()["detail"]
+        assert adapter.commands == []
+
