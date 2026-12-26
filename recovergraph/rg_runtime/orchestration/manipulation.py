@@ -442,9 +442,9 @@ class ManipulationTaskManager:
     ) -> dict:
         if explicit_confirmation is not True:
             raise ManipulationTaskError("each task step requires explicit operator confirmation")
-        self._cancel_event.clear()
         run = self._get(owner_id, task_id)
         with self._lock:
+            self._cancel_event.clear()
             step_state = run.steps.get(step_id)
             if step_state is None:
                 raise ManipulationTaskError("unknown task step")
