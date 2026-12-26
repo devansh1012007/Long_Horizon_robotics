@@ -1151,3 +1151,36 @@ class TestVerifiedManipulationTasks:
         handle = registry.get("studio-test-arm", "operator-a")
         assert handle.disconnecting is False
         assert handle.runtime.state_machine.state.value == "disconnected"
+
+
+    def test_stop_between_gateway_acceptance_and_manager_entry_cancels_queued_task(self, tmp_path):
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ], tmp_path)
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(), json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        handle = registry.get("studio-test-arm", "operator-a")
+        manager = handle.manipulation_manager
+        original_execute = manager.execute_step
+
+        def stop_before_manager_entry(*args, **kwargs):
+            # The gateway has already captured cancel_generation when this
+            # wrapper runs. A concurrent stop must invalidate that token.
+            manager.request_stop()
+            return original_execute(*args, **kwargs)
+
+        manager.execute_step = stop_before_manager_entry
+        response = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "blocked"
+        assert response.json()["steps"][0]["last_outcome"]["reason"] == "operator_stop_before_motion"
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
