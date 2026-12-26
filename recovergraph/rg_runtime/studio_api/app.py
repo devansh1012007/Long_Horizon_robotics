@@ -382,6 +382,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "reason": "physical emergency stop is asserted",
                 }
             try:
+                if handle.manipulation_manager is not None:
+                    handle.manipulation_manager.request_stop()
                 handle.runtime.stop()
                 handle.runtime.disarm()
             except Exception as exc:
@@ -449,25 +451,33 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
-        require_lease(handle, operator, payload.session_id)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
-        with handle.lock:
+        try:
             require_lease(handle, operator, payload.session_id)
-            try:
-                result = handle.manipulation_manager.execute_step(
-                    operator, task_id, step_id,
-                    explicit_confirmation=payload.explicit_confirmation,
-                )
-                if handle.runtime.state_machine.state.value != "armed":
-                    handle.armed_session_id = None
-                return result
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
-            except (RuntimeError, ValueError, TypeError) as exc:
-                if handle.runtime.state_machine.state.value != "armed":
-                    handle.armed_session_id = None
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            # Do not hold handle.lock during a long trajectory. The runtime
+            # serializes motion separately, while the stop route remains able
+            # to reach the adapter and signal cancellation.
+            result = handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+            )
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            return result
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/recover")
     def execute_approved_recovery(
@@ -481,26 +491,31 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
-        require_lease(handle, operator, payload.session_id)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
-        with handle.lock:
+        try:
             require_lease(handle, operator, payload.session_id)
-            try:
-                result = handle.manipulation_manager.execute_step(
-                    operator, task_id, step_id,
-                    explicit_confirmation=payload.explicit_confirmation,
-                    recovery_action=payload.action,
-                )
-                if handle.runtime.state_machine.state.value != "armed":
-                    handle.armed_session_id = None
-                return result
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
-            except (RuntimeError, ValueError, TypeError) as exc:
-                if handle.runtime.state_machine.state.value != "armed":
-                    handle.armed_session_id = None
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            result = handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                recovery_action=payload.action,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+            )
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            return result
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            if handle.runtime.state_machine.state.value != "armed":
+                with handle.lock:
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/revalidate")
     def revalidate_manipulation_step(
