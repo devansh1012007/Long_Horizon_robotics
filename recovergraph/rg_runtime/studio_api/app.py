@@ -562,8 +562,14 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=409, detail="calibration store is not configured")
         try:
             with handle.lock:
-                wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
-                artifact = wizard.approve_current(operator)
+                current = handle.calibration_store.load_current(handle.camera_id)
+                if current.approved:
+                    # Approval is idempotent. A client retry after a lost
+                    # response must not mint another immutable version.
+                    artifact = current
+                else:
+                    wizard = CalibrationWizard(handle.camera_id, handle.calibration_store)
+                    artifact = wizard.approve_current(operator)
             return {
                 "available": True, "approved": True,
                 "version": artifact.version,
