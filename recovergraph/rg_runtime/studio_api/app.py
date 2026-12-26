@@ -466,6 +466,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "usable_for_planar_perception": artifact.usable_for_planar_perception,
                 "usable_for_3d_perception": artifact.usable_for_3d_perception,
                 "homography_rms_m": artifact.homography.rms_m if artifact.homography else None,
+                "max_reprojection_rms_m": artifact.max_reprojection_rms_m,
                 "extrinsics_rms_m": artifact.extrinsics_rms_m,
                 "versions": versions,
             }
