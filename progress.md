@@ -96,11 +96,11 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added planar tabletop calibration workflow with measured pixel/workspace correspondence inputs, immutable pending fit, RMS display and separate operator approval. Resolution changes create a new version without deleting history.
 - [x] Added interactive articulated FK view with orbit/zoom and view presets; positions are computed from the selected profile's URDF and joint order. Workspace bounds are shown.
 - [x] Distinguished measured joint feedback from commanded setpoints throughout telemetry and viewer state. No open-loop physical jog without measured feedback.
-- [x] Added single-operator lease acquisition, periodic heartbeat, ownership checks, revalidation under the per-robot lock, expiry cleanup and lease release.
+- [x] Added single-operator lease acquisition, periodic heartbeat, ownership checks, revalidation under the per-robot lock, expiry cleanup and lease release. Expired armed state is reconciled before a new operator can acquire; session IDs use 128-bit randomness.
 - [x] Added explicit arming acknowledgement and bounded 120 ms hold-to-run joint jog slices that pass LocalRobotRuntime and the independent safety supervisor.
 - [x] Added stop on pointer release/cancel, visibility/focus loss and page exit. A separate software-stop action remains available.
 - [x] Added server-side future-telemetry, joint-order, profile limit, velocity, stale perception, camera calibration and hardware fault gates by reusing existing runtime/supervisor code.
-- [x] Added API tests for authentication, tenant isolation, exclusive leases, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval.
+- [x] Added API tests for authentication, tenant isolation, exclusive leases, expiry handoff, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval-versus-activation.
 - [x] Added preview tests proving display captures do not invoke the detector, mutate tracker state or persist observations.
 - [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
 - [ ] CI verification — pending on the M4 pull request.
