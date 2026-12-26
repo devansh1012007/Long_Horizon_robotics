@@ -195,6 +195,11 @@ class ManipulationTaskManager:
         if predicate == "object_lifted" and lift_height <= 0:
             raise ManipulationTaskError("lift_height_m must be positive")
         object_class = subgoal.args.get("obj")
+        if subgoal.skill in {"pick", "place"} and (
+            not isinstance(object_class, str) or not object_class.strip()
+        ):
+            raise ManipulationTaskError(
+                f"{subgoal.skill} subgoal requires a non-empty args.obj object class")
         if object_class is not None and (
             not isinstance(object_class, str) or not object_class.strip()
         ):
