@@ -60,7 +60,7 @@ def make_service(camera, *, require_approved_calibration=False):
     return service, detector
 
 
-def test_preview_captures_frame_without_detection_or_observation_archive(tmp_path):
+def test_preview_captures_frame_without_detection_or_observation_archive():
     camera = PreviewCamera()
     service, detector = make_service(camera)
     service.observation_store = None
@@ -74,7 +74,7 @@ def test_preview_captures_frame_without_detection_or_observation_archive(tmp_pat
     assert health["open"] is True
     assert camera.capture_calls == 1
     assert detector.calls == 0
-    assert service.tracker.tracks == {}
+    assert service.tracker.tracks == []
 
 
 def test_preview_rejects_stale_or_future_frames():
