@@ -244,6 +244,7 @@ class LocalRobotRuntime:
         operator_id: str,
         scene=None,
         cancel_event=None,
+        motion_guard=None,
     ) -> RuntimeExecutionResult:
         """Serialize motion commands while leaving stop out-of-band.
 
@@ -256,6 +257,7 @@ class LocalRobotRuntime:
                 operator_id=operator_id,
                 scene=scene,
                 cancel_event=cancel_event,
+                motion_guard=motion_guard,
             )
 
     def _execute_joint_trajectory_locked(
@@ -368,6 +370,10 @@ class LocalRobotRuntime:
                         command_id=command_id,
                         adapter_status="measured_telemetry_received",
                     )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeInterlockError("trajectory cancelled by operator stop")
+                if motion_guard is not None:
+                    motion_guard()
             self.state_machine.transition(
                 ExecutionState.IDLE, "all trajectory segments acknowledged")
         except Exception as exc:
