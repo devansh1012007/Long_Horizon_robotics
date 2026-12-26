@@ -32,6 +32,15 @@ class ManipulationTaskError(ValueError):
     """A task, step, lease state or execution transition is invalid."""
 
 
+class _CancellationToken:
+    def __init__(self, current_generation, baseline: int):
+        self._current_generation = current_generation
+        self._baseline = baseline
+
+    def is_set(self) -> bool:
+        return self._current_generation() != self._baseline
+
+
 _SUPPORTED_SKILLS = {"pick", "move", "place"}
 _ALLOWED_RECOVERIES = {
     "regrasp", "reobserve_retry_modified", "retry_modified",
@@ -110,11 +119,15 @@ class ManipulationTaskManager:
         self.max_trajectory_points = max_trajectory_points
         self._runs: dict[str, TaskRun] = {}
         self._lock = threading.RLock()
-        self._cancel_event = threading.Event()
+        self._stop_generation = 0
+
+    @property
+    def stop_generation(self) -> int:
+        return self._stop_generation
 
     def request_stop(self) -> None:
-        """Signal an active step to stop between bounded trajectory segments."""
-        self._cancel_event.set()
+        """Invalidate all task execution requests already in flight."""
+        self._stop_generation += 1
 
     @staticmethod
     def _finite_vector(values, length: int, label: str) -> tuple[float, ...]:
@@ -661,14 +674,19 @@ class ManipulationTaskManager:
         explicit_confirmation: bool,
         recovery_action: str | None = None,
         motion_guard=None,
+        cancel_generation: int | None = None,
     ) -> dict:
         if explicit_confirmation is not True:
             raise ManipulationTaskError("each task step requires explicit operator confirmation")
         if self.runtime.ledger_path is None:
             raise ManipulationTaskError("configure a durable per-robot ledger_path before verified manipulation")
         run = self._get(owner_id, task_id)
+        baseline_generation = (
+            self._stop_generation if cancel_generation is None else cancel_generation
+        )
+        cancel_token = _CancellationToken(
+            lambda: self._stop_generation, baseline_generation)
         with self._lock:
-            self._cancel_event.clear()
             step_state = run.steps.get(step_id)
             if step_state is None:
                 raise ManipulationTaskError("unknown task step")
@@ -723,7 +741,7 @@ class ManipulationTaskManager:
             self._check_preconditions(run.graph.subgoal(step_id), pre)
             if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
                 scene.held = plan.expected_effect.object_id
-            if self._cancel_event.is_set():
+            if cancel_token.is_set():
                 step_state.status = "blocked"
                 step_state.last_outcome = {
                     "verified": False,
@@ -749,7 +767,7 @@ class ManipulationTaskManager:
                     trajectory,
                     operator_id=owner_id,
                     scene=scene,
-                    cancel_event=self._cancel_event,
+                    cancel_event=cancel_token,
                     motion_guard=motion_guard,
                 )
                 gripper_result = None
