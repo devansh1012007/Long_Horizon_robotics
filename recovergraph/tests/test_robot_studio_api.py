@@ -863,7 +863,7 @@ class TestVerifiedManipulationTasks:
         client, adapter, _, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
-        ])
+        ], tmp_path)
         created = client.post(
             "/api/v1/robots/studio-test-arm/tasks",
             headers=headers(),
@@ -897,7 +897,7 @@ class TestVerifiedManipulationTasks:
         client, adapter, registry, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
-        ])
+        ], tmp_path)
         payload = make_pick_task_payload()
         payload["step_plans"]["pick-red"]["trajectory"] = {
             "joint_names": ["joint_1"],
