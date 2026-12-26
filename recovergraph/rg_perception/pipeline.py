@@ -155,6 +155,64 @@ class PerceptionService:
             "last_error": self._last_error,
         }
 
+    def preview(
+        self, *, now: float | None = None
+    ) -> tuple[CameraFrame | None, str | None, dict]:
+        """Capture a display-only frame without detection, tracking or archiving.
+
+        Robot Studio polls this path for its live camera panel. Motion review
+        must continue to call observe(), which performs the full calibrated
+        perception pipeline and persists a complete observation record.
+        """
+        instant = time.time() if now is None else float(now)
+        if not math.isfinite(instant):
+            raise ValueError("now must be finite")
+
+        camera_health = self.camera.health()
+        if not self.camera.is_open():
+            return None, "camera_not_open", camera_health
+
+        expected_version = None
+        if self.require_approved_calibration:
+            if self.calibration is None:
+                return None, "camera_calibration_required", camera_health
+            if not (
+                self.calibration.usable_for_planar_perception
+                or self.calibration.usable_for_3d_perception
+            ):
+                return None, "camera_calibration_not_approved", camera_health
+            expected_version = self.calibration.version
+
+        try:
+            frame = self.camera.capture(
+                calibration_version=expected_version or 0
+            )
+        except Exception as exc:
+            self._last_error = f"preview_capture_failed:{type(exc).__name__}"
+            return None, "camera_capture_failed", self.camera.health()
+
+        if frame is None:
+            self._last_error = "preview_capture_returned_no_frame"
+            return None, "camera_capture_failed", self.camera.health()
+
+        reason = _frame_rejection_reason(
+            frame,
+            now=instant,
+            max_age_s=self.max_frame_age_s,
+            min_quality=self.min_frame_quality,
+            required_calibration_version=expected_version,
+            expected_camera_id=(
+                self.calibration.camera_id if self.calibration is not None else None
+            ),
+            expected_image_size=(
+                (self.calibration.image_width, self.calibration.image_height)
+                if self.calibration is not None else None
+            ),
+        )
+        if reason is not None:
+            return None, reason, self.camera.health()
+        return frame, None, self.camera.health()
+
     def observe(self, *, now: float | None = None) -> PerceptionResult:
         instant = time.time() if now is None else float(now)
         if not math.isfinite(instant):
