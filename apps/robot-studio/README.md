@@ -19,8 +19,10 @@ console at `/`, but reuses its authenticated user session.
   detection or write the observation archive; missing or stale frames are
   explicitly shown as unavailable/frozen; no sample image is substituted.
 - Planar tabletop calibration wizard: measured pixel/workspace point pairs,
-  RMS result, pending artifact and a separate operator-approval action.
-- Exclusive control lease, heartbeat and explicit arming acknowledgement.
+  configured RMS gate, pending immutable artifact and a separate operator-approval
+  action. Approval does not silently activate a calibration version; the trusted
+  host must load it into PerceptionService and align the robot profile version.
+- Exclusive control lease with 128-bit session IDs, heartbeat, expiry handoff cleanup and explicit arming acknowledgement.
 - Bounded hold-to-run joint jog slices with release/focus-loss software stop.
 - Local-runtime loopback gateway with server-side app-session authentication,
   a per-runtime user allow-list and no browser-supplied serial/adapter creation.
