@@ -97,15 +97,17 @@ def test_preview_rejects_stale_or_future_frames():
     assert future_reason == "camera_timestamp_invalid"
 
 
-def test_preview_obeys_approved_calibration_gate_before_camera_capture():
+def test_display_preview_is_available_before_initial_calibration():
     camera = PreviewCamera()
-    service, _ = make_service(camera, require_approved_calibration=True)
+    service, detector = make_service(camera, require_approved_calibration=True)
 
-    frame, reason, _ = service.preview()
+    frame, reason, _ = service.preview(camera_id="preview-camera")
 
-    assert frame is None
-    assert reason == "camera_calibration_required"
-    assert camera.capture_calls == 0
+    assert frame is not None
+    assert reason is None
+    assert frame.camera_id == "preview-camera"
+    assert camera.capture_calls == 1
+    assert detector.calls == 0
 
 
 def test_preview_requires_camera_to_be_open():
