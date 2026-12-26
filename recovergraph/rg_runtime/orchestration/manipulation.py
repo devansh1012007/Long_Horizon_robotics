@@ -781,7 +781,6 @@ class ManipulationTaskManager:
                         raise RuntimeInterlockError("operator stop requested before gripper action")
                     if motion_guard is not None:
                         motion_guard()
-                    self.runtime.arm(owner_id, explicit_confirmation=True)
                     gripper_result = self.runtime.execute_gripper_command(
                         gripper_command,
                         operator_id=owner_id,
