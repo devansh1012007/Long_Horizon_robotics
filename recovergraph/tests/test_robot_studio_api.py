@@ -435,7 +435,7 @@ class TestCameraAndCalibration:
         registry = RobotStudioRegistry()
         registry.register(
             runtime,
-            perception=SimpleNamespace(camera=CalibrationCamera()),
+            perception=SimpleNamespace(camera=CalibrationCamera(), calibration=None),
             calibration_store=store,
             camera_id="camera-test",
             authorized_user_ids=["operator-a"],
@@ -465,6 +465,7 @@ class TestCameraAndCalibration:
         assert status.status_code == 200
         assert status.json()["available"] is True
         assert status.json()["approved"] is False
+        assert status.json()["active_for_runtime"] is False
         assert status.json()["versions"] == [1]
 
         approval = client.post(
@@ -476,6 +477,21 @@ class TestCameraAndCalibration:
         assert approval.json()["approved"] is True
         assert approval.json()["version"] == 2
         assert store.versions("camera-test") == [1, 2]
+
+        # Approval is intentionally not the same as activation. A trusted
+        # local host must load the new artifact into perception and advance
+        # the profile calibration version.
+        handle = registry.get("studio-test-arm", "operator-a")
+        assert handle.runtime.profile.calibration_version == 0
+        assert handle.perception.calibration is None
+        handle.runtime.profile.calibration_version = 2
+        handle.perception.calibration = store.load_current("camera-test")
+        active_status = client.get(
+            "/api/v1/robots/studio-test-arm/calibration",
+            headers=headers(),
+        )
+        assert active_status.status_code == 200
+        assert active_status.json()["active_for_runtime"] is True
 
     def test_calibration_access_is_tenant_scoped(self, tmp_path):
         adapter = FakeAdapter()
