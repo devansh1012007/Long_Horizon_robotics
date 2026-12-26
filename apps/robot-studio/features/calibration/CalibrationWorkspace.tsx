@@ -189,10 +189,11 @@ export function CalibrationWorkspace({
             <h3 className="text-sm font-semibold text-slate-100">Current calibration</h3>
           </div>
           {calibration?.available ? (
-            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Metric label="Version" value={`v${calibration.version}`} />
               <Metric label="Planar RMS" value={calibration.homography_rms_m == null ? "—" : `${(calibration.homography_rms_m * 1000).toFixed(2)} mm`} />
               <Metric label="Approval" value={calibration.approved ? "APPROVED" : "PENDING"} />
+              <Metric label="Runtime state" value={calibration.active_for_runtime ? "ACTIVE" : "NOT LOADED"} />
             </div>
           ) : (
             <p className="mt-2 text-xs text-slate-500">{calibration?.reason ?? "No calibration artifact is registered."}</p>
@@ -213,9 +214,11 @@ export function CalibrationWorkspace({
             </div>
           )}
           {calibration?.approved && (
-            <p className="mt-3 text-xs leading-relaxed text-emerald-200/80">
+            <p className={`mt-3 text-xs leading-relaxed ${calibration.active_for_runtime ? "text-emerald-200/80" : "text-amber-200/80"}`}>
               Approved by {calibration.approved_by ?? "operator"} · approval is recorded in the local calibration artifact.
-              Reconfigure perception to activate a newly approved version.
+              {calibration.active_for_runtime
+                ? " This exact calibration version is loaded by the runtime perception service and matches the robot profile."
+                : " It is not active for motion review yet. The trusted local host must load this exact version into PerceptionService and update the robot profile calibration version before using it for motion."}
             </p>
           )}
         </section>
