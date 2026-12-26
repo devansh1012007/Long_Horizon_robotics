@@ -2,7 +2,7 @@
 
 import {
   Activity, AlertTriangle, ArrowUpRight, Bot, Boxes, Camera, CheckCircle2,
-  ChevronDown, ChevronRight, CircleDot, Clock3, Cpu, Gauge, Home,
+  ChevronDown, ChevronRight, Crosshair, Cpu, Gauge, Home,
   LayoutDashboard, LockKeyhole, LogOut, Menu, MonitorCog, Radio,
   RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Sparkles,
   Waypoints, Workflow, X,
@@ -27,7 +27,7 @@ const NAV: Array<{ id: StudioTab; label: string; icon: typeof Home; group: strin
   { id: "overview", label: "Overview", icon: LayoutDashboard, group: "Workspace" },
   { id: "robots", label: "Robots", icon: Bot, group: "Workspace" },
   { id: "control", label: "Live Control", icon: Waypoints, group: "Workspace" },
-  { id: "calibration", label: "Calibration", icon: CrosshairIcon, group: "Workspace" },
+  { id: "calibration", label: "Calibration", icon: Crosshair, group: "Workspace" },
   { id: "tasks", label: "Tasks", icon: Workflow, group: "Execution" },
   { id: "automation", label: "Automation", icon: Sparkles, group: "Execution" },
   { id: "executions", label: "Executions", icon: Activity, group: "Execution" },
@@ -35,10 +35,6 @@ const NAV: Array<{ id: StudioTab; label: string; icon: typeof Home; group: strin
   { id: "settings", label: "Device Settings", icon: SlidersHorizontal, group: "System" },
   { id: "operations", label: "System Operations", icon: MonitorCog, group: "System" },
 ];
-
-function CrosshairIcon(props: React.ComponentProps<typeof CircleDot>) {
-  return <CircleDot {...props} />;
-}
 
 const formatAge = (age: number | null | undefined) =>
   age === null || age === undefined || !Number.isFinite(age) ? "—" : `${age.toFixed(2)} s`;
@@ -586,7 +582,7 @@ function NoRobots({ error, onRefresh }: { error: string | null; onRefresh: () =>
         <p className="mx-auto mt-3 max-w-lg text-sm leading-relaxed text-slate-500">{error ?? "The local Robot Studio gateway is running, but no robot runtime has been explicitly registered for this account. Attach a configured LocalRobotRuntime and camera service through the host bootstrap module."}</p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button type="button" onClick={onRefresh} className="inline-flex items-center gap-2 rounded-md border border-slate-700 px-4 py-2.5 text-xs text-slate-300 hover:border-slate-500"><RefreshCw className="h-3.5 w-3.5" /> Refresh registry</button>
-          <Link href="/docs" className="inline-flex items-center gap-2 rounded-md border border-slate-700 px-4 py-2.5 text-xs text-slate-300 hover:border-slate-500">Platform guide <ArrowUpRight className="h-3.5 w-3.5" /></Link>
+          <Link href="https://github.com/devansh1012007/Long_Horizon_robotics/blob/main/apps/robot-studio/README.md" target="_blank" className="inline-flex items-center gap-2 rounded-md border border-slate-700 px-4 py-2.5 text-xs text-slate-300 hover:border-slate-500">Platform guide <ArrowUpRight className="h-3.5 w-3.5" /></Link>
         </div>
       </div>
     </div>
