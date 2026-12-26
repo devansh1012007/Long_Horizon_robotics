@@ -104,8 +104,8 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added API tests for authentication, tenant isolation, exclusive leases, expiry handoff, explicit arming, jog bounds, open-loop hardware rejection, release/stop, calibration approval-versus-activation, and disconnect ownership versus observer software-stop permissions.
 - [x] Added preview tests proving display captures do not invoke the detector, mutate tracker state or persist observations.
 - [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
-- [x] Full CI passed on commit `dfabe8398ae0b9f7f4100174ce91fbee22eac508`, workflow `51926568790`: engine/research pytest, dashboard production build, native ESP32 protocol + PlatformIO firmware build, engine/dashboard container builds, and GHCR Compose config validation.
-- [ ] CI rerun after this progress-document update — pending.
+- [x] Full CI passed on code/test commit `dfabe8398ae0b9f7f4100174ce91fbee22eac508`, workflow `51926568790`.
+- [x] Full CI passed again on the final documentation head `e51d89dfc1ead53fe70296e55a67a8fc602ce71d`, workflow `51927022590`: engine/research pytest, dashboard production build, native ESP32 protocol + PlatformIO firmware build, engine/dashboard container builds, and GHCR Compose config validation.
 - [ ] Physical camera, articulated arm, e-stop and ESP32 teleoperation validation — not performed.
 
 ### M4 hardware and feature boundary
