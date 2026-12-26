@@ -351,11 +351,10 @@ class ManipulationTaskManager:
                 f"(allowed {self.start_state_tolerance_rad:.4f})")
 
     @staticmethod
-    def _evidence(pre, post, verification, execution_error: str | None = None) -> dict:
+    @staticmethod
+    def _evidence(pre, post, verification, target_object_id: str) -> dict:
         evidence: dict[str, bool] = {}
-        if execution_error:
-            evidence["controller_timeout_abort"] = True
-        if post is None or not post.usable_for_motion_review:
+        if post is None or not post.usable_for_motion_review or verification is None:
             evidence["low_visibility_ee_nominal"] = True
             return evidence
         if not verification.matched or verification.confidence < 0.90:
@@ -367,7 +366,7 @@ class ManipulationTaskManager:
             before = {track.track_id: track for track in pre.tracks}
             after = {track.track_id: track for track in post.tracks}
             for track_id, old_track in before.items():
-                if track_id == getattr(verification, "object_id", None):
+                if track_id == target_object_id:
                     continue
                 new_track = after.get(track_id)
                 if new_track is None:
@@ -378,7 +377,6 @@ class ManipulationTaskManager:
                     evidence["non_target_object_moved"] = True
                     break
         return evidence or {"tracked_obj_final_pose_off": True}
-
     def _corrupted_predicates(self, run: TaskRun, step_id: str, fault: str) -> list[str]:
         subgoal = run.graph.subgoal(step_id)
         obj = subgoal.args.get("obj")
@@ -567,7 +565,7 @@ class ManipulationTaskManager:
                 step_state.last_recovery = None
                 return self._snapshot(run)
 
-            evidence = self._evidence(pre, post, verification)
+            evidence = self._evidence(pre, post, verification, plan.expected_effect.object_id)
             skill = plan.skill
             diagnosis = diagnose(evidence, skill)
             probe = suggest_probe(diagnosis)
@@ -581,7 +579,7 @@ class ManipulationTaskManager:
                 diagnosis,
                 subgoal_id=step_id,
                 loop_guard=run.loop_guard,
-                scale=max(0.25, len(run.graph.topo_order()) / max(1, len(run.graph.topo_order()))),
+                scale=max(0.25, (len(run.graph.topo_order()) - run.graph.topo_order().index(step_id)) / max(1, len(run.graph.topo_order()))),
                 evidence=[key for key, value in evidence.items() if value],
                 stale_subgoals=stale_steps,
             )
