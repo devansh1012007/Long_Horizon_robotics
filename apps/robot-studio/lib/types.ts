@@ -156,6 +156,7 @@ export type CalibrationStatus = {
   usable_for_planar_perception?: boolean;
   usable_for_3d_perception?: boolean;
   homography_rms_m?: number | null;
+  max_reprojection_rms_m?: number;
   extrinsics_rms_m?: number | null;
   versions?: number[];
 };
