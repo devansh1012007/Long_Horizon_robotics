@@ -63,7 +63,12 @@ def make_service(camera, *, require_approved_calibration=False):
 def test_preview_captures_frame_without_detection_or_observation_archive():
     camera = PreviewCamera()
     service, detector = make_service(camera)
-    service.observation_store = None
+
+    class FailIfArchived:
+        def save(self, *_args, **_kwargs):
+            raise AssertionError("display preview must not persist observations")
+
+    service.observation_store = FailIfArchived()
 
     frame, reason, health = service.preview()
 
