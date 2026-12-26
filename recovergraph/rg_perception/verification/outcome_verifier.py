@@ -41,6 +41,7 @@ class EffectVerification:
     confidence: float
     fault_hypotheses: list = field(default_factory=list)
     observation_age_s: float | None = None
+    reason: str | None = None
 
     def to_dict(self) -> dict:
         return {
