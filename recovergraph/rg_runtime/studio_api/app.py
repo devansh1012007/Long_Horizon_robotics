@@ -466,6 +466,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        cancel_generation = handle.manipulation_manager.stop_generation
         try:
             require_lease(handle, operator, payload.session_id)
             # Do not hold handle.lock during a long trajectory. The runtime
@@ -475,6 +476,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 operator, task_id, step_id,
                 explicit_confirmation=payload.explicit_confirmation,
                 motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
             )
             if handle.runtime.state_machine.state.value != "armed":
                 with handle.lock:
@@ -506,6 +508,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        cancel_generation = handle.manipulation_manager.stop_generation
         try:
             require_lease(handle, operator, payload.session_id)
             result = handle.manipulation_manager.execute_step(
@@ -513,6 +516,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 explicit_confirmation=payload.explicit_confirmation,
                 recovery_action=payload.action,
                 motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
             )
             if handle.runtime.state_machine.state.value != "armed":
                 with handle.lock:
