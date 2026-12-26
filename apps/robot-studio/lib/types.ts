@@ -117,6 +117,7 @@ export type RobotDetail = {
 export type CameraSnapshot = {
   available: boolean;
   frozen: boolean;
+  preview_only?: boolean;
   reason: string | null;
   camera_health: Record<string, unknown> | null;
   frame: {
