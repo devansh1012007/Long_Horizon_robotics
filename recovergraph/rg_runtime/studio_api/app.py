@@ -400,7 +400,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 "camera_health": None, "frame": None, "image_data_url": None,
             }
         with handle.lock:
-            frame, preview_error, camera_health = handle.perception.preview()
+            frame, preview_error, camera_health = handle.perception.preview(
+                camera_id=handle.camera_id
+            )
             image_data_url = None
             if frame is not None:
                 try:
