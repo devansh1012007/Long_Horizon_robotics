@@ -209,10 +209,11 @@ export default function RobotStudioApp() {
       await action();
       if (success) toast.success(success);
       await loadRobots(true);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Robot operation failed.";
       toast.error(message);
-      throw error;
+      return false;
     } finally {
       setActionLoading(false);
     }
@@ -235,11 +236,11 @@ export default function RobotStudioApp() {
 
   const releaseLease = useCallback(async () => {
     if (!selectedRobotId || !ownLeaseSession) return;
-    await mutate(
+    const released = await mutate(
       () => robotStudioApi.releaseLease(selectedRobotId, ownLeaseSession),
       "Control lease released and software stop requested.",
     );
-    sessionIdRef.current = null;
+    if (released) sessionIdRef.current = null;
   }, [selectedRobotId, ownLeaseSession, mutate]);
 
   const arm = useCallback(async () => {
@@ -281,8 +282,8 @@ export default function RobotStudioApp() {
   }, [mutate]);
 
   const disconnect = useCallback(async (robotId: string) => {
-    await mutate(() => robotStudioApi.disconnect(robotId), "Robot disconnected.");
-    if (robotId === selectedRobotId) sessionIdRef.current = null;
+    const disconnected = await mutate(() => robotStudioApi.disconnect(robotId), "Robot disconnected.");
+    if (disconnected && robotId === selectedRobotId) sessionIdRef.current = null;
   }, [mutate, selectedRobotId]);
 
   const fitCalibration = useCallback(async (payload: {
@@ -311,6 +312,8 @@ export default function RobotStudioApp() {
       toast.success(`Calibration v${result.version} approved`);
       await loadCalibration(selectedRobotId);
       await loadRobots(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Calibration approval failed.");
     } finally {
       setActionLoading(false);
     }
