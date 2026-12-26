@@ -86,6 +86,7 @@ function examplePlan(robot: RobotDetail): string {
           times: [0.0, 1.0],
           positions: [start, target],
         },
+        gripper_command: { open: false },
         expected_effect: {
           object_id: "red-0",
           predicate: "object_lifted",
