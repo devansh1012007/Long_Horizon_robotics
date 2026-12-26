@@ -66,6 +66,7 @@ packages = [
   "rg_runtime.gateway",
   "rg_runtime.local",
   "rg_runtime.studio_api",
+  "rg_runtime.orchestration",
 ]
 
 [tool.pytest.ini_options]
