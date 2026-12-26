@@ -90,9 +90,9 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added operator navigation for Overview, Robots, Live Control, Calibration, Tasks, Automation, Executions, Recovery History, Device Settings and System Operations.
 - [x] Added owner/allow-list scoped robot registry; runtimes must be explicitly registered with trusted RecoverGraph user IDs.
 - [x] Added a FastAPI local gateway bound to `127.0.0.1`, with a high-entropy shared secret, server-side authenticated operator ID and no browser-visible gateway credential.
-- [x] Added a same-origin Next.js proxy that uses the existing application session and rejects non-loopback runtime URLs.
+- [x] Added a same-origin Next.js proxy that uses the existing application session, requires exact same-origin JSON mutations, and rejects non-loopback runtime URLs.
 - [x] Added live robot profile, adapter capability, fault, connection, telemetry and commissioning inspection. Missing device state is shown as missing.
-- [x] Added persisted camera-frame preview, freshness/quality/health metadata and detected-object readout; missing/unpersisted frames are explicitly frozen/unavailable.
+- [x] Added a display-only live camera preview with freshness/quality/health checks; preview polling does not run detections or write the observation archive. Missing/stale frames are explicitly frozen/unavailable.
 - [x] Added planar tabletop calibration workflow with measured pixel/workspace correspondence inputs, immutable pending fit, RMS display and separate operator approval. Resolution changes create a new version without deleting history.
 - [x] Added interactive articulated FK view with orbit/zoom and view presets; positions are computed from the selected profile's URDF and joint order. Workspace bounds are shown.
 - [x] Distinguished measured joint feedback from commanded setpoints throughout telemetry and viewer state. No open-loop physical jog without measured feedback.
@@ -101,6 +101,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added stop on pointer release/cancel, visibility/focus loss and page exit. A separate software-stop action remains available.
 - [x] Added server-side future-telemetry, joint-order, profile limit, velocity, stale perception, camera calibration and hardware fault gates by reusing existing runtime/supervisor code.
 - [x] Added API tests for authentication, tenant isolation, exclusive leases, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval.
+- [x] Added preview tests proving display captures do not invoke the detector, mutate tracker state or persist observations.
 - [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
 - [ ] CI verification — pending on the M4 pull request.
 - [ ] Physical camera, articulated arm, e-stop and ESP32 teleoperation validation — not performed.
@@ -109,7 +110,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 
 - The local gateway only uses preconfigured runtime objects; a browser cannot choose serial ports, adapters, pins, actuator maps or commissioning files.
 - The Python gateway is loopback-only. The Next.js proxy is same-host; separate Docker containers do not satisfy the default loopback topology without an intentional host-network/process arrangement.
-- The camera panel shows persisted image frames; when observation persistence is not configured, a frame is not labelled live.
+- The camera panel uses a non-persistent frame-preview path. Motion review continues to require a separate full perception sample persisted atomically with detections/tracks/estimates.
 - The viewer is a profile-driven forward-kinematics projection, not a mesh-based URDF renderer. It does not visualize collision meshes, planned-vs-measured trajectory overlays or a camera frustum.
 - Planar calibration is implemented. Camera intrinsics and 3D camera-to-robot extrinsics still need the M3 workflow and physical measurements.
 - Cartesian jog, gripper commands, task authoring, autonomous execution, execution ledger timeline and recovery history are not enabled in this milestone; the UI marks these workflows as unavailable rather than showing fabricated activity.
