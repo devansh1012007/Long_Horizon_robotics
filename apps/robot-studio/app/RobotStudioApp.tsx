@@ -269,8 +269,10 @@ export default function RobotStudioApp() {
   const jogStep = useCallback(async (joint: string, direction: -1 | 1) => {
     if (!selectedRobotId || !ownLeaseSession) return false;
     try {
+      // The regular telemetry poll refreshes the UI. Avoid a registry GET
+      // after every 120 ms jog slice; it would compete with the bounded
+      // control requests and needlessly reload all robot profiles.
       await robotStudioApi.jogStep(selectedRobotId, ownLeaseSession, joint, direction);
-      await loadRobots(true);
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Jog request rejected.");
