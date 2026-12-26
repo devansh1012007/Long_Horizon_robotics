@@ -163,7 +163,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
 
     @app.post("/api/v1/robots/{robot_id}/disconnect")
     def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
-                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
@@ -174,6 +174,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     status_code=423,
                     detail="another operator holds the control lease; ask them to release it before disconnecting",
                 )
+            if handle.manipulation_manager is not None:
+                handle.manipulation_manager.request_stop()
             if lease is not None:
                 try:
                     if handle.runtime.state_machine.state.value not in ("faulted", "emergency_stopped"):
@@ -182,8 +184,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     pass
                 handle.lease_manager.release(lease)
             handle.armed_session_id = None
-            handle.runtime.disconnect()
-            return handle.detail()
+        # Do not hold handle.lock while waiting for the runtime execution lock:
+        # an in-flight segment may need the lease check callback to return.
+        handle.runtime.disconnect()
+        return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/control-lease")
     def acquire_lease(robot_id: str, payload: LeaseRequest,
