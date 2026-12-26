@@ -478,8 +478,24 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         if handle.calibration_store is None or handle.camera_id is None:
             raise HTTPException(status_code=409, detail="calibration store is not configured")
+        if handle.perception is None:
+            raise HTTPException(status_code=409, detail="a camera/perception service must be registered for calibration")
         try:
             with handle.lock:
+                camera = handle.perception.camera
+                if not camera.is_open():
+                    raise CalibrationError("camera source is not open")
+                frame = camera.capture(calibration_version=0)
+                if frame is None or not frame.is_usable(time.time(), max_age_s=1.0):
+                    raise CalibrationError("camera did not provide a fresh, usable calibration frame")
+                if frame.camera_id != handle.camera_id:
+                    raise CalibrationError("fresh camera frame identity does not match the selected camera")
+                if (frame.width != payload.image_width
+                        or frame.height != payload.image_height):
+                    raise CalibrationError(
+                        f"submitted image size {payload.image_width}x{payload.image_height} "
+                        f"does not match fresh camera frame {frame.width}x{frame.height}"
+                    )
                 if len(payload.image_points) != len(payload.world_points):
                     raise CalibrationError("image_points and world_points must have the same number of rows")
                 for pixel, world in zip(payload.image_points, payload.world_points):
