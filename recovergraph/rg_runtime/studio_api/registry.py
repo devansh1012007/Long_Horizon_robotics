@@ -299,6 +299,8 @@ class RobotStudioRegistry:
             return
         try:
             with handle.lock:
+                if handle.manipulation_manager is not None:
+                    handle.manipulation_manager.request_stop()
                 lease = handle.active_lease()
                 if lease is not None:
                     try:
@@ -307,7 +309,9 @@ class RobotStudioRegistry:
                         pass
                     handle.lease_manager.release(lease)
                 handle.armed_session_id = None
-                handle.runtime.disconnect()
+            # Runtime disconnect takes the execution lock and therefore must
+            # run after releasing the lease/registry lock.
+            handle.runtime.disconnect()
         finally:
             if handle.perception is not None:
                 with handle.perception_lock:
