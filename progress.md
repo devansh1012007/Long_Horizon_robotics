@@ -101,10 +101,10 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - [x] Added explicit arming acknowledgement and bounded 120 ms hold-to-run joint jog slices that pass LocalRobotRuntime and the independent safety supervisor.
 - [x] Added stop on pointer or keyboard release/cancel, blur/visibility loss and page exit. A separate software-stop action remains available.
 - [x] Added server-side future-telemetry, joint-order, profile limit, velocity, stale perception, camera calibration and hardware fault gates by reusing existing runtime/supervisor code.
-- [x] Added API tests for authentication, tenant isolation, exclusive leases, expiry handoff, explicit arming, jog bounds, open-loop hardware rejection, release/stop and calibration approval-versus-activation.
+- [x] Added API tests for authentication, tenant isolation, exclusive leases, expiry handoff, explicit arming, jog bounds, open-loop hardware rejection, release/stop, calibration approval-versus-activation, and disconnect ownership versus observer software-stop permissions.
 - [x] Added preview tests proving display captures do not invoke the detector, mutate tracker state or persist observations.
 - [x] Added local deployment configuration and [Robot Studio operations/safety guide](apps/robot-studio/README.md).
-- [x] CI passed on commit `f9edb3fd6daf8f2cd1ba779d91c4aef7c162fdb2`, workflow `51925110138`: engine/research pytest, dashboard production build, native ESP32 protocol + PlatformIO firmware build, engine/dashboard container builds, and GHCR Compose config validation.
+- [x] Full CI passed on commit `dfabe8398ae0b9f7f4100174ce91fbee22eac508`, workflow `51926568790`: engine/research pytest, dashboard production build, native ESP32 protocol + PlatformIO firmware build, engine/dashboard container builds, and GHCR Compose config validation.
 - [ ] CI rerun after this progress-document update — pending.
 - [ ] Physical camera, articulated arm, e-stop and ESP32 teleoperation validation — not performed.
 
@@ -116,7 +116,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - The viewer is a profile-driven forward-kinematics projection, not a mesh-based URDF renderer. It does not visualize collision meshes, planned-vs-measured trajectory overlays or a camera frustum.
 - Planar calibration is implemented. Camera intrinsics and 3D camera-to-robot extrinsics still need the M3 workflow and physical measurements.
 - Cartesian jog, gripper commands, task authoring, autonomous execution, execution ledger timeline and recovery history are not enabled in this milestone; the UI marks these workflows as unavailable rather than showing fabricated activity.
-- Browser software stop is not a physical emergency-stop circuit or remote reset.
+- An authorized observer can request a software stop, but only the active lease owner can disconnect the robot while a control lease is held. Browser software stop is not a physical emergency-stop circuit or remote reset.
 - No physical robot, camera, or actuator test is claimed.
 
 ## Next phases
