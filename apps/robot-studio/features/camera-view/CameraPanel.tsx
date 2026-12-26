@@ -39,7 +39,7 @@ export function CameraPanel({ snapshot, loading = false, compact = false }: Prop
           : "flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[10px] text-emerald-300"
         }>
           <span className={`h-1.5 w-1.5 rounded-full ${frozen ? "bg-amber-400" : "animate-pulse bg-emerald-400"}`} />
-          {frozen ? "FROZEN / UNAVAILABLE" : "LIVE"}
+          {frozen ? "FROZEN / UNAVAILABLE" : snapshot?.preview_only ? "LIVE PREVIEW" : "LIVE"}
         </span>
       </div>
 
@@ -112,7 +112,11 @@ export function CameraPanel({ snapshot, loading = false, compact = false }: Prop
               ))}
             </div>
           ) : (
-            <p className="text-xs text-slate-600">No object detections in the latest observation.</p>
+            <p className="text-xs text-slate-600">
+              {snapshot?.preview_only
+                ? "Preview-only feed. Detection runs on separate persisted perception samples used for motion review."
+                : "No object detections in the latest observation."}
+            </p>
           )}
         </div>
       )}
