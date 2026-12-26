@@ -758,6 +758,11 @@ class ManipulationTaskManager:
                 now=time.time(),
                 max_observation_age_s=self.observation_max_age_s,
                 min_confidence=self.verification_confidence,
+                gripper_state=(
+                    self.runtime.adapter.get_robot_state().gripper.state
+                    if self.runtime.adapter.get_robot_state().gripper is not None
+                    else None
+                ),
             )
             state.last_outcome = {
                 "verified": bool(verification.verified),
