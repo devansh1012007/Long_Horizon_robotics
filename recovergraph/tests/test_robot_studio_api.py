@@ -245,6 +245,38 @@ class TestRobotRegistryAndLease:
         )
         assert wrong_owner.status_code == 403
 
+    def test_other_authorized_operator_cannot_disconnect_active_lease_owner(self):
+        client, adapter, registry = make_client()
+        client.post(
+            "/api/v1/robots/studio-test-arm/connect",
+            headers=headers("operator-a"),
+        )
+        lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers("operator-a"),
+            json={"mode": "manual"},
+        ).json()["lease"]
+
+        denied = client.post(
+            "/api/v1/robots/studio-test-arm/disconnect",
+            headers=headers("operator-b"),
+        )
+        assert denied.status_code == 423
+        assert adapter.connected is True
+        assert adapter.stop_count == 0
+        active = registry.get("studio-test-arm", "operator-a").active_lease()
+        assert active is not None
+        assert active.session_id == lease["session_id"]
+        assert active.user_id == "operator-a"
+
+        owner_disconnect = client.post(
+            "/api/v1/robots/studio-test-arm/disconnect",
+            headers=headers("operator-a"),
+        )
+        assert owner_disconnect.status_code == 200
+        assert adapter.connected is False
+
+
     def test_manual_jog_requires_lease_and_explicit_arm(self):
         client, adapter, _ = make_client()
         client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
