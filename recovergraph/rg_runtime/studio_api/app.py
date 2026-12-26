@@ -19,7 +19,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from rg_perception.calibration import CalibrationError, CalibrationWizard
-from rg_perception.observations import ObservationStoreError
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime.local.runtime import (
     RuntimeInterlockError,
@@ -413,7 +412,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                         ).decode("ascii")
                     else:
                         preview_error = "camera_frame_encoding_failed"
-                except (ImportError, ValueError):
+                except Exception:
                     preview_error = "camera_frame_encoding_unavailable"
         available = frame is not None and image_data_url is not None
         return {
