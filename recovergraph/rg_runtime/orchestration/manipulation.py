@@ -482,7 +482,7 @@ class ManipulationTaskManager:
                         f"precondition reachable({object_class}) is outside the configured workspace")
                 continue
             if head == "holding":
-                held = gripper_state == "holding" and any(
+                held = gripper_state in {"holding", "closed"} and any(
                     float(track.position[2]) >= 0.05 for track in candidates
                 )
                 if not held:
