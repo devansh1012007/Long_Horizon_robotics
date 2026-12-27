@@ -1,4 +1,5 @@
 """Robot Studio local gateway, authentication, lease and jog API tests."""
+import json
 import math
 import threading
 import time
@@ -1184,3 +1185,80 @@ class TestVerifiedManipulationTasks:
         assert response.json()["steps"][0]["last_outcome"]["reason"] == "operator_stop_before_motion"
         assert adapter.commands == []
         assert adapter.gripper_commands == []
+
+
+
+class TestRobotProfileInterchange:
+    def test_registered_profile_exports_json_yaml_and_live_compatibility(self):
+        client, _adapter, registry = make_client()
+        before = registry.get("studio-test-arm", "operator-a").runtime.profile.to_dict()
+        response = client.get(
+            "/api/v1/robots/studio-test-arm/profile", headers=headers())
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["read_only"] is True
+        assert json.loads(body["json"]) == before
+        assert "robot:" in body["yaml"]
+        assert body["profile"] == before
+        assert body["compatibility"]["robot_id"] == "studio-test-arm"
+        assert body["compatibility"]["motion_ready"] is False
+        assert registry.get("studio-test-arm", "operator-a").runtime.profile.to_dict() == before
+
+    def test_json_and_yaml_profile_validation_is_dry_run_only(self):
+        import yaml
+
+        client, _adapter, registry = make_client()
+        handle = registry.get("studio-test-arm", "operator-a")
+        before = handle.runtime.profile.to_dict()
+        profile = make_profile().to_dict()
+        json_result = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={"profile": profile},
+        )
+        assert json_result.status_code == 200, json_result.text
+        assert json_result.json()["valid"] is True
+        assert json_result.json()["activation"] == "host_configuration_required"
+
+        yaml_result = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={"profile_yaml": yaml.safe_dump(profile)},
+        )
+        assert yaml_result.status_code == 200, yaml_result.text
+        assert yaml_result.json()["valid"] is True
+        assert yaml_result.json()["profile"] == profile
+        assert handle.runtime.profile.to_dict() == before
+
+    def test_invalid_profile_and_ambiguous_document_are_rejected(self):
+        client, _adapter, _registry = make_client()
+        invalid = make_profile().to_dict()
+        invalid["actuators"][0]["max_position"] = float("inf")
+        response = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={"profile": invalid},
+        )
+        assert response.status_code == 422
+
+        ambiguous = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={
+                "profile": make_profile().to_dict(),
+                "profile_yaml": make_profile().to_yaml_string(),
+            },
+        )
+        assert ambiguous.status_code == 422
+
+    def test_profile_endpoints_preserve_operator_authorization(self):
+        client, _, _ = make_client()
+        assert client.get(
+            "/api/v1/robots/studio-test-arm/profile",
+            headers=headers("unknown-user"),
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/profiles/validate",
+            headers=headers("unknown-user"),
+            json={"profile": make_profile().to_dict()},
+        ).status_code == 401
