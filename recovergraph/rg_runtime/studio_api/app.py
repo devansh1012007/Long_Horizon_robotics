@@ -470,6 +470,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             capabilities,
             environment=handle.runtime.environment,
             model_path_base=Path.cwd(),
+            validated_chain=(
+                handle.kinematics.chain if handle.kinematics is not None else None
+            ),
         )
         return {
             "profile": profile.to_dict(),
