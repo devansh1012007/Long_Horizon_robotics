@@ -575,6 +575,10 @@ export default function RobotStudioApp() {
                       leaseSession={ownLeaseSession}
                       calibrationActive={Boolean(calibration?.active_for_runtime)}
                       cameraAvailable={Boolean(camera?.available && !camera.frozen)}
+                      jointControlAvailable={Boolean(selected.capabilities?.joint_control)}
+                      measuredFeedbackAvailable={Boolean(selected.capabilities?.joint_feedback)}
+                      estopInputAvailable={Boolean(selected.capabilities?.emergency_stop_input)}
+                      hardwareEnvironment={selected.diagnostics.environment === "hardware"}
                       gripperAvailable={Boolean(selected.capabilities?.gripper && selected.profile.gripper)}
                       onAcquireLease={() => void acquireLease()}
                     />
