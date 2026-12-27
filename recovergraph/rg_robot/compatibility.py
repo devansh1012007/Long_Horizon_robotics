@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .interfaces.robot_adapter import RobotCapabilities
-from .kinematics.urdf import UrdfError, load_chain
+from .kinematics.urdf import UrdfChain, UrdfError, load_chain
 from .profiles.robot_profile import RobotProfile, RobotProfileError
 
 
@@ -60,6 +60,7 @@ def build_compatibility_report(
     *,
     environment: str = "hardware",
     model_path_base: str | Path | None = None,
+    validated_chain: UrdfChain | None = None,
 ) -> RobotCompatibilityReport:
     """Assess a profile against a connected adapter and its kinematic model.
 
@@ -80,64 +81,72 @@ def build_compatibility_report(
 
     model_ready = False
     if profile.kinematics.model_type == "urdf":
-        raw_path = profile.kinematics.model_path
-        if raw_path:
-            model_path = Path(raw_path).expanduser()
-            if not model_path.is_absolute() and model_path_base is not None:
-                model_path = Path(model_path_base).expanduser() / model_path
-            try:
+        try:
+            chain = validated_chain
+            if chain is None:
+                raw_path = profile.kinematics.model_path
+                if not raw_path:
+                    raise UrdfError("profile has no URDF model_path")
+                model_path = Path(raw_path).expanduser()
+                if not model_path.is_absolute() and model_path_base is not None:
+                    model_path = Path(model_path_base).expanduser() / model_path
                 chain = load_chain(
                     model_path,
                     profile.kinematics.base_frame,
                     profile.kinematics.tool_frame,
                 )
-                if chain.joint_names != profile.joint_order:
-                    add(
-                        "urdf_joint_order_mismatch",
-                        "URDF base-to-tool joint order does not exactly match profile joint_order",
-                    )
-                else:
-                    model_ready = True
-                    actuator_by_joint = {
-                        actuator.joint: actuator for actuator in profile.actuators
-                    }
-                    for joint in chain.movable_joints:
-                        actuator = actuator_by_joint[joint.name]
-                        if joint.type == "revolute":
-                            if joint.lower is None or joint.upper is None:
-                                add(
-                                    "urdf_joint_limits_missing",
-                                    f"revolute joint {joint.name!r} has no position limits",
-                                )
-                            elif (
-                                actuator.min_position < joint.lower - 1e-9
-                                or actuator.max_position > joint.upper + 1e-9
-                            ):
-                                add(
-                                    "profile_exceeds_urdf_limits",
-                                    f"profile limits for {joint.name!r} exceed its URDF limits",
-                                )
-                        if joint.max_velocity is not None:
-                            configured_velocity = (
-                                actuator.max_velocity
-                                if actuator.max_velocity is not None
-                                else profile.safety.max_joint_velocity
+            if chain.base_link != profile.kinematics.base_frame or chain.tool_link != profile.kinematics.tool_frame:
+                add(
+                    "urdf_frame_mismatch",
+                    "validated kinematic chain uses different base/tool frames than the profile",
+                )
+            elif chain.joint_names != profile.joint_order:
+                add(
+                    "urdf_joint_order_mismatch",
+                    "URDF base-to-tool joint order does not exactly match profile joint_order",
+                )
+            else:
+                model_ready = True
+                actuator_by_joint = {
+                    actuator.joint: actuator for actuator in profile.actuators
+                }
+                for joint in chain.movable_joints:
+                    actuator = actuator_by_joint[joint.name]
+                    if joint.type == "revolute":
+                        if joint.lower is None or joint.upper is None:
+                            add(
+                                "urdf_joint_limits_missing",
+                                f"revolute joint {joint.name!r} has no position limits",
                             )
-                            if configured_velocity is None:
-                                add(
-                                    "joint_velocity_limit_missing",
-                                    f"no profile velocity limit is configured for {joint.name!r}",
-                                )
-                            elif (
-                                not math.isfinite(float(configured_velocity))
-                                or configured_velocity > joint.max_velocity + 1e-9
-                            ):
-                                add(
-                                    "profile_exceeds_urdf_velocity",
-                                    f"profile velocity limit for {joint.name!r} exceeds its URDF limit",
-                                )
-            except (OSError, UrdfError, ValueError, KeyError) as exc:
-                add("urdf_unavailable_or_invalid", f"URDF compatibility check failed: {exc}")
+                        elif (
+                            actuator.min_position < joint.lower - 1e-9
+                            or actuator.max_position > joint.upper + 1e-9
+                        ):
+                            add(
+                                "profile_exceeds_urdf_limits",
+                                f"profile limits for {joint.name!r} exceed its URDF limits",
+                            )
+                    if joint.max_velocity is not None:
+                        configured_velocity = (
+                            actuator.max_velocity
+                            if actuator.max_velocity is not None
+                            else profile.safety.max_joint_velocity
+                        )
+                        if configured_velocity is None:
+                            add(
+                                "joint_velocity_limit_missing",
+                                f"no profile velocity limit is configured for {joint.name!r}",
+                            )
+                        elif (
+                            not math.isfinite(float(configured_velocity))
+                            or configured_velocity > joint.max_velocity + 1e-9
+                        ):
+                            add(
+                                "profile_exceeds_urdf_velocity",
+                                f"profile velocity limit for {joint.name!r} exceeds its URDF limit",
+                            )
+        except (OSError, UrdfError, ValueError, KeyError) as exc:
+            add("urdf_unavailable_or_invalid", f"URDF compatibility check failed: {exc}")
     elif profile.kinematics.model_type == "analytic":
         add(
             "analytic_model_not_inspected",
@@ -160,6 +169,18 @@ def build_compatibility_report(
     else:
         if not capabilities.device_id.strip() or not capabilities.adapter.strip():
             add("capability_identity_missing", "adapter capability identity is incomplete")
+            capabilities_valid = False
+        expected_adapter = profile.robot.adapter
+        adapter_matches = (
+            capabilities.adapter == expected_adapter
+            if expected_adapter != "vendor_sdk"
+            else capabilities.adapter == "vendor_sdk" or capabilities.adapter.startswith("vendor")
+        )
+        if not adapter_matches:
+            add(
+                "adapter_key_mismatch",
+                f"profile requests adapter {expected_adapter!r} but connected adapter reports {capabilities.adapter!r}",
+            )
             capabilities_valid = False
         if capabilities.actuator_count != len(profile.joint_order):
             add(
