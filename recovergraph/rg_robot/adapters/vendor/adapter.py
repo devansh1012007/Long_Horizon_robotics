@@ -1,0 +1,189 @@
+"""Guarded wrapper for proprietary vendor SDK implementations."""
+from __future__ import annotations
+
+import math
+
+from ...interfaces.robot_adapter import (
+    AdapterError,
+    CommandAck,
+    CommandRejectedError,
+    GripperCommand,
+    JointReading,
+    NotConnectedError,
+    RobotAdapter,
+    RobotCapabilities,
+    RobotState,
+    StopMode,
+    TelemetrySample,
+    UnsupportedCapabilityError,
+    positions_match_profile,
+)
+from ...profiles.robot_profile import RobotProfile
+from .driver import VendorSdkDriver
+
+
+class VendorSdkAdapter(RobotAdapter):
+    """Enforce the same RecoverGraph contract around a vendor SDK driver."""
+
+    adapter_name = "vendor_sdk"
+    environment = "hardware"
+
+    def __init__(self, driver: VendorSdkDriver):
+        if not isinstance(driver, VendorSdkDriver):
+            raise TypeError("driver must implement VendorSdkDriver")
+        self._driver = driver
+        self._profile: RobotProfile | None = None
+        self._capabilities: RobotCapabilities | None = None
+
+    def connect(self, profile: RobotProfile) -> None:
+        if self._profile is not None:
+            raise AdapterError("vendor adapter is already connected")
+        profile.validate()
+        if profile.robot.adapter != self.adapter_name:
+            raise ValueError("vendor SDK adapter requires robot.adapter='vendor_sdk'")
+        self._driver.connect(profile)
+        try:
+            capabilities = self._driver.get_capabilities()
+            if not isinstance(capabilities, RobotCapabilities):
+                raise AdapterError("vendor driver returned an invalid capability manifest")
+            if capabilities.actuator_count != len(profile.joint_order):
+                raise AdapterError(
+                    "vendor actuator_count must equal the profile joint count")
+            if capabilities.gripper and profile.gripper is None:
+                raise AdapterError(
+                    "vendor reports gripper capability but the profile has no gripper limits")
+            if not capabilities.device_id.strip() or not capabilities.adapter.strip():
+                raise AdapterError("vendor capability manifest requires device and adapter identity")
+            self._profile = profile
+            self._capabilities = capabilities
+            self.get_robot_state()  # validate joint ordering and declared feedback
+        except Exception:
+            try:
+                self._driver.stop(StopMode.HOLD)
+            except Exception:
+                pass
+            try:
+                self._driver.disconnect()
+            except Exception:
+                pass
+            self._profile = None
+            self._capabilities = None
+            raise
+
+    def disconnect(self) -> None:
+        if self._profile is None:
+            return
+        try:
+            self.stop(StopMode.HOLD)
+        finally:
+            try:
+                self._driver.disconnect()
+            finally:
+                self._profile = None
+                self._capabilities = None
+
+    def _require_connected(self) -> tuple[RobotProfile, RobotCapabilities]:
+        if self._profile is None or self._capabilities is None:
+            raise NotConnectedError("vendor SDK adapter is not connected")
+        return self._profile, self._capabilities
+
+    def get_capabilities(self) -> RobotCapabilities:
+        _profile, capabilities = self._require_connected()
+        return capabilities
+
+    def get_robot_state(self) -> RobotState:
+        profile, capabilities = self._require_connected()
+        state = self._driver.get_robot_state()
+        if not isinstance(state, RobotState) or not state.connected:
+            raise AdapterError("vendor driver did not report a connected RobotState")
+        by_name: dict[str, JointReading] = {}
+        for reading in state.joints:
+            if reading.name in by_name:
+                raise AdapterError(f"vendor driver reported duplicate joint {reading.name!r}")
+            by_name[reading.name] = reading
+        missing = [name for name in profile.joint_order if name not in by_name]
+        if missing:
+            raise AdapterError(f"vendor state omitted profile joints: {missing}")
+        ordered = [by_name[name] for name in profile.joint_order]
+        for reading in ordered:
+            if capabilities.joint_feedback:
+                if reading.measured is None or not math.isfinite(float(reading.measured)):
+                    raise AdapterError(
+                        f"vendor declares joint feedback but {reading.name!r} has no finite measurement")
+            elif reading.measured is not None:
+                raise AdapterError(
+                    f"vendor exposed measured {reading.name!r} without declaring joint_feedback")
+            if reading.commanded is not None and not math.isfinite(float(reading.commanded)):
+                raise AdapterError(f"vendor commanded state for {reading.name!r} is non-finite")
+            if reading.velocity is not None and not math.isfinite(float(reading.velocity)):
+                raise AdapterError(f"vendor velocity for {reading.name!r} is non-finite")
+        return RobotState(
+            connected=True,
+            fault_active=state.fault_active,
+            fault_reason=state.fault_reason,
+            emergency_stop=state.emergency_stop,
+            joints=ordered,
+            gripper=state.gripper,
+            timestamp=float(state.timestamp),
+        )
+
+    def move_to_joint_positions(self, positions: dict, duration_s: float) -> CommandAck:
+        profile, capabilities = self._require_connected()
+        capabilities.require("joint_control")
+        positions_match_profile(positions, profile.joint_order)
+        duration = float(duration_s)
+        if not math.isfinite(duration) or duration <= 0:
+            raise CommandRejectedError("duration_s must be finite and positive")
+        for joint, value in positions.items():
+            target = float(value)
+            if not math.isfinite(target):
+                raise CommandRejectedError(f"non-finite target for {joint!r}")
+            actuator = profile.actuator(joint)
+            if actuator is not None and not actuator.contains(target):
+                raise CommandRejectedError(f"target for {joint!r} is outside profile limits")
+        ack = self._driver.move_to_joint_positions(
+            {name: float(positions[name]) for name in profile.joint_order}, duration)
+        if not isinstance(ack, CommandAck) or not ack.accepted or not ack.command_id:
+            reason = getattr(ack, "reason", None) or "vendor driver did not accept the joint command"
+            raise CommandRejectedError(reason)
+        return ack
+
+    def command_gripper(self, command: GripperCommand) -> CommandAck:
+        profile, capabilities = self._require_connected()
+        capabilities.require("gripper")
+        if profile.gripper is None:
+            raise UnsupportedCapabilityError("profile has no gripper limits")
+        if command.force is not None:
+            raise UnsupportedCapabilityError("vendor force control is not configured")
+        if command.width is not None and command.open is not None:
+            raise CommandRejectedError("gripper command must specify open or width, not both")
+        if command.width is None:
+            if not isinstance(command.open, bool):
+                raise CommandRejectedError("gripper command must specify open or width")
+            width = profile.gripper.max_width if command.open else profile.gripper.min_width
+        else:
+            width = float(command.width)
+        if not math.isfinite(width) or not (
+            profile.gripper.min_width <= width <= profile.gripper.max_width
+        ):
+            raise CommandRejectedError("gripper width is outside profile limits")
+        try:
+            ack = self._driver.command_gripper(GripperCommand(width=width))
+        except NotImplementedError as exc:
+            raise UnsupportedCapabilityError(
+                "vendor driver declares gripper support but has no command implementation") from exc
+        if not isinstance(ack, CommandAck) or not ack.accepted or not ack.command_id:
+            reason = getattr(ack, "reason", None) or "vendor driver rejected the gripper command"
+            raise CommandRejectedError(reason)
+        return ack
+
+    def stop(self, mode: StopMode = StopMode.HOLD) -> None:
+        self._require_connected()
+        self._driver.stop(mode)
+
+    def get_telemetry(self) -> TelemetrySample | None:
+        self._require_connected()
+        sample = self._driver.get_telemetry()
+        if sample is not None and not isinstance(sample, TelemetrySample):
+            raise AdapterError("vendor telemetry must be a TelemetrySample or None")
+        return sample
