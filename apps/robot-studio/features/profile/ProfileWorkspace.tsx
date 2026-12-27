@@ -33,7 +33,7 @@ function downloadText(filename: string, content: string, mime: string) {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function CompatibilityPanel({ report }: { report: RobotCompatibilityReport }) {
@@ -117,17 +117,16 @@ export function ProfileWorkspace({ robot }: Props) {
     try {
       const response = await robotStudioApi.profile(robotId);
       setSnapshot(response);
-      if (!source.trim()) {
-        setSource(response.json);
-        setFormat("json");
-      }
+      setSource(response.json);
+      setFormat("json");
+      setValidation(null);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Registered profile unavailable.";
       setError(message);
     } finally {
       setLoading(false);
     }
-  }, [robotId, source]);
+  }, [robotId]);
 
   useEffect(() => {
     void refresh();
@@ -225,7 +224,13 @@ export function ProfileWorkspace({ robot }: Props) {
                 type="file"
                 accept=".json,.yaml,.yml,application/json,text/yaml"
                 className="hidden"
-                onChange={(event) => void importFile(event.target.files?.[0])}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  void importFile(file).catch((reason) => {
+                    toast.error(reason instanceof Error ? reason.message : "Could not read profile file.");
+                  });
+                  event.target.value = "";
+                }}
               />
             </label>
             <button
