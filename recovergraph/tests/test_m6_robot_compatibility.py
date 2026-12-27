@@ -1,0 +1,437 @@
+from __future__ import annotations
+
+import json
+import math
+import time
+from pathlib import Path
+
+import pytest
+
+from rg_robot.adapters.ros2 import Ros2Adapter
+from rg_robot.adapters.vendor import VendorSdkAdapter, VendorSdkDriver
+from rg_robot.compatibility import build_compatibility_report
+from rg_robot.interfaces.robot_adapter import (
+    AdapterError,
+    CommandAck,
+    CommandRejectedError,
+    GripperCommand,
+    GripperReading,
+    JointReading,
+    RobotCapabilities,
+    RobotState,
+    StopMode,
+    TelemetrySample,
+)
+from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
+from rg_robot.registry import default_registry
+
+
+RECOVERGRAPH = Path(__file__).resolve().parents[1]
+PROFILE_DIR = RECOVERGRAPH / "rg_robot" / "profiles" / "examples"
+DESKTOP_PROFILE = PROFILE_DIR / "desktop_arm_001.yaml"
+ROS2_PROFILE = PROFILE_DIR / "ros2_industrial_reference.yaml"
+
+
+class FakeRos2Transport:
+    def __init__(self, *, complete_state=True, action_servers=None):
+        self.complete_state = complete_state
+        self.action_servers = action_servers
+        self.callbacks = {}
+        self.positions = {}
+        self.action_calls = []
+        self.cancelled = []
+        self.closed = False
+        self.started = False
+
+    def start(
+        self, *, node_name, joint_state_topic, trajectory_action,
+        gripper_action, estop_topic, on_joint_state, on_estop,
+    ):
+        self.started = True
+        self.callbacks = {
+            "joint": on_joint_state,
+            "estop": on_estop,
+            "joint_state_topic": joint_state_topic,
+            "trajectory_action": trajectory_action,
+            "gripper_action": gripper_action,
+            "estop_topic": estop_topic,
+            "node_name": node_name,
+        }
+        profile = RobotProfile.from_yaml(ROS2_PROFILE)
+        joints = list(profile.joint_order)
+        if profile.communication.gripper_joint:
+            joints.append(profile.communication.gripper_joint)
+        if not self.complete_state:
+            joints = joints[:2]
+        self.positions = {name: 0.0 for name in joints}
+        self._publish_joint_state()
+        if estop_topic:
+            on_estop(False)
+
+    def _publish_joint_state(self):
+        names = list(self.positions)
+        self.callbacks["joint"](
+            names,
+            [self.positions[name] for name in names],
+            [0.0 for _ in names],
+        )
+
+    def wait_for_joint_state(self, timeout_s):
+        return True
+
+    def wait_for_action_server(self, action_name, timeout_s):
+        if self.action_servers is None:
+            return True
+        return action_name in self.action_servers
+
+    def send_trajectory(self, action_name, joint_names, points, timeout_s):
+        self.action_calls.append((action_name, list(joint_names), points, timeout_s))
+        for name, value in zip(joint_names, points[-1][1]):
+            self.positions[name] = value
+        self._publish_joint_state()
+        return True, None
+
+    def cancel(self, action_name, timeout_s=2.0):
+        self.cancelled.append(action_name)
+
+    def close(self):
+        self.closed = True
+
+
+class FakeVendorDriver(VendorSdkDriver):
+    def __init__(self, *, feedback=True, gripper=True):
+        self.feedback = feedback
+        self.gripper = gripper
+        self.connected = False
+        self.moves = []
+        self.stop_modes = []
+        self.gripper_commands = []
+
+    def connect(self, profile):
+        self.connected = True
+        self.profile = profile
+
+    def disconnect(self):
+        self.connected = False
+
+    def get_capabilities(self):
+        return RobotCapabilities(
+            device_id="vendor-arm-controller",
+            adapter="vendor:mock-industrial",
+            actuator_count=len(self.profile.joint_order),
+            joint_control=True,
+            joint_feedback=self.feedback,
+            gripper=self.gripper,
+            emergency_stop_input=True,
+            trajectory_buffering=True,
+        )
+
+    def get_robot_state(self):
+        return RobotState(
+            connected=self.connected,
+            joints=[
+                JointReading(
+                    name=name,
+                    commanded=0.0,
+                    measured=(0.0 if self.feedback else None),
+                    velocity=(0.0 if self.feedback else None),
+                )
+                for name in reversed(self.profile.joint_order)
+            ],
+            gripper=GripperReading(
+                state="open",
+                commanded_width=0.08,
+                measured_width=(0.08 if self.gripper else None),
+            ) if self.gripper else None,
+            timestamp=time.time(),
+        )
+
+    def move_to_joint_positions(self, positions, duration_s):
+        self.moves.append((positions, duration_s))
+        return CommandAck(command_id=f"vendor-move-{len(self.moves)}", status="accepted")
+
+    def stop(self, mode=StopMode.HOLD):
+        self.stop_modes.append(mode)
+
+    def command_gripper(self, command):
+        self.gripper_commands.append(command)
+        return CommandAck(
+            command_id=f"vendor-gripper-{len(self.gripper_commands)}",
+            status="accepted",
+        )
+
+    def get_telemetry(self):
+        return TelemetrySample(state=self.get_robot_state())
+
+
+def load_profile(path=DESKTOP_PROFILE):
+    return RobotProfile.from_yaml(path)
+
+
+def vendor_profile():
+    data = load_profile().to_dict()
+    data["robot"]["id"] = "vendor-arm-001"
+    data["robot"]["adapter"] = "vendor_sdk"
+    data["communication"]["transport"] = "none"
+    data["communication"]["gripper_action"] = None
+    data["communication"]["gripper_joint"] = None
+    return RobotProfile.from_dict(data)
+
+
+class TestProfileInterchangeAndValidation:
+    def test_yaml_and_json_round_trip(self, tmp_path):
+        profile = load_profile()
+        as_json = profile.to_json()
+        assert RobotProfile.from_json(as_json).to_dict() == profile.to_dict()
+        json_path = tmp_path / "robot.json"
+        yaml_path = tmp_path / "robot.yaml"
+        profile.export_file(json_path)
+        profile.export_file(yaml_path)
+        assert RobotProfile.from_file(json_path).to_dict() == profile.to_dict()
+        assert RobotProfile.from_file(yaml_path).to_dict() == profile.to_dict()
+
+    def test_json_non_finite_number_is_rejected(self):
+        with pytest.raises(RobotProfileError):
+            RobotProfile.from_json('{"value": NaN}')
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda data: data["actuators"][0].update(max_position=float("inf")),
+            lambda data: data["actuators"][0].update(max_velocity=float("nan")),
+            lambda data: data["gripper"].update(min_width=-0.01),
+            lambda data: data["gripper"].update(max_width=float("inf")),
+            lambda data: data["workspace"]["max"].__setitem__(0, float("inf")),
+            lambda data: data["coordinate_convention"].update(handedness="left_handed"),
+            lambda data: data["coordinate_convention"].update(up_axis="-z"),
+        ],
+    )
+    def test_profile_rejects_invalid_limits_or_coordinate_convention(self, mutate):
+        data = load_profile().to_dict()
+        mutate(data)
+        with pytest.raises(RobotProfileError):
+            RobotProfile.from_dict(data)
+
+    def test_ros2_profile_requires_absolute_graph_names(self):
+        data = load_profile(ROS2_PROFILE).to_dict()
+        data["communication"]["joint_state_topic"] = "joint_states"
+        with pytest.raises(RobotProfileError):
+            RobotProfile.from_dict(data)
+
+
+class TestRos2ControlAdapter:
+    def test_connect_move_gripper_feedback_stop_and_disconnect(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        caps = adapter.get_capabilities()
+        assert caps.joint_control is True
+        assert caps.joint_feedback is True
+        assert caps.emergency_stop_input is True
+        assert caps.gripper is True
+
+        target = {name: 0.02 for name in profile.joint_order}
+        ack = adapter.move_to_joint_positions(target, 0.5)
+        assert ack.accepted
+        assert transport.action_calls[-1][1] == profile.joint_order
+
+        gripper_ack = adapter.command_gripper(GripperCommand(open=False))
+        assert gripper_ack.accepted
+        state = adapter.get_robot_state()
+        assert state.gripper.state == "closed"
+        assert state.gripper.measured_width == pytest.approx(0.0)
+
+        adapter.stop()
+        assert profile.communication.trajectory_action in transport.cancelled
+        assert profile.communication.gripper_action in transport.cancelled
+        adapter.disconnect()
+        assert transport.closed is True
+
+    def test_joint_order_and_limits_are_enforced(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        wrong_order = {name: 0.0 for name in reversed(profile.joint_order)}
+        with pytest.raises((ValueError, CommandRejectedError)):
+            adapter.move_to_joint_positions(wrong_order, 0.5)
+        out_of_range = {name: 0.0 for name in profile.joint_order}
+        out_of_range[profile.joint_order[0]] = 9.0
+        with pytest.raises(CommandRejectedError):
+            adapter.move_to_joint_positions(out_of_range, 0.5)
+        adapter.disconnect()
+
+    def test_incomplete_joint_feedback_blocks_connect(self):
+        profile = load_profile(ROS2_PROFILE)
+        adapter = Ros2Adapter(
+            FakeRos2Transport(complete_state=False),
+            joint_state_timeout_s=0.01,
+        )
+        with pytest.raises(RuntimeError, match="complete feedback"):
+            adapter.connect(profile)
+
+    def test_missing_e_stop_monitor_does_not_claim_physical_estop_capability(self):
+        data = load_profile(ROS2_PROFILE).to_dict()
+        data["communication"]["estop_topic"] = None
+        profile = RobotProfile.from_dict(data)
+        adapter = Ros2Adapter(FakeRos2Transport(), joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        assert adapter.get_capabilities().emergency_stop_input is False
+        adapter.disconnect()
+
+    def test_missing_gripper_action_is_a_disabled_feature_not_fake_support(self):
+        data = load_profile(ROS2_PROFILE).to_dict()
+        data["communication"]["gripper_action"] = None
+        data["communication"]["gripper_joint"] = None
+        profile = RobotProfile.from_dict(data)
+        adapter = Ros2Adapter(FakeRos2Transport(), joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        assert adapter.get_capabilities().gripper is False
+        with pytest.raises(Exception):
+            adapter.command_gripper(GripperCommand(open=False))
+        adapter.disconnect()
+
+
+class TestVendorSdkAdapter:
+    def test_vendor_driver_is_normalized_to_profile_joint_order(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        state = adapter.get_robot_state()
+        assert [joint.name for joint in state.joints] == profile.joint_order
+        assert adapter.get_capabilities().joint_feedback is True
+        ack = adapter.move_to_joint_positions(
+            {name: 0.1 for name in profile.joint_order}, 0.5)
+        assert ack.accepted
+        assert driver.moves[0][0].keys() == set(profile.joint_order)
+        gripper_ack = adapter.command_gripper(GripperCommand(open=False))
+        assert gripper_ack.accepted
+        adapter.stop(StopMode.HOLD)
+        assert driver.stop_modes == [StopMode.HOLD]
+        adapter.disconnect()
+
+    def test_vendor_capability_cannot_claim_feedback_without_measurements(self):
+        profile = vendor_profile()
+        adapter = VendorSdkAdapter(FakeVendorDriver(feedback=True))
+        adapter.connect(profile)
+        # A second malformed state is rejected rather than silently fabricated.
+        adapter._driver.get_robot_state = lambda: RobotState(
+            connected=True,
+            joints=[
+                JointReading(name=name, measured=None)
+                for name in profile.joint_order
+            ],
+            timestamp=time.time(),
+        )
+        with pytest.raises(AdapterError, match="declares joint feedback"):
+            adapter.get_robot_state()
+        adapter.disconnect()
+
+    def test_vendor_actuator_count_mismatch_blocks_connect(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original = driver.get_capabilities
+        driver.get_capabilities = lambda: RobotCapabilities(
+            device_id="bad-vendor",
+            adapter="vendor:mock",
+            actuator_count=1,
+            joint_control=True,
+        )
+        adapter = VendorSdkAdapter(driver)
+        with pytest.raises(AdapterError, match="actuator_count"):
+            adapter.connect(profile)
+        assert driver.connected is False
+
+
+class TestCompatibilityReports:
+    def test_desktop_and_ros2_profiles_are_reported_ready_with_matching_caps(self):
+        desktop = load_profile()
+        desktop_caps = RobotCapabilities(
+            device_id="desktop-controller",
+            adapter="esp32_servo",
+            actuator_count=len(desktop.joint_order),
+            joint_control=True,
+            joint_feedback=True,
+            gripper=True,
+            emergency_stop_input=True,
+        )
+        desktop_report = build_compatibility_report(
+            desktop, desktop_caps, environment="hardware",
+            model_path_base=PROFILE_DIR,
+        )
+        assert desktop_report.status == "ready"
+        assert desktop_report.motion_ready is True
+        assert desktop_report.gripper_ready is True
+
+        ros2 = load_profile(ROS2_PROFILE)
+        ros2_caps = RobotCapabilities(
+            device_id="ros2-controller",
+            adapter="ros2",
+            actuator_count=len(ros2.joint_order),
+            joint_control=True,
+            joint_feedback=True,
+            gripper=True,
+            emergency_stop_input=True,
+            trajectory_buffering=True,
+        )
+        ros2_report = build_compatibility_report(
+            ros2, ros2_caps, environment="hardware",
+            model_path_base=PROFILE_DIR,
+        )
+        assert ros2_report.status == "ready"
+        assert ros2_report.motion_ready is True
+        assert ros2_report.gripper_ready is True
+
+    def test_unconnected_adapter_is_unverified_not_ready(self):
+        profile = load_profile()
+        report = build_compatibility_report(
+            profile, environment="hardware", model_path_base=PROFILE_DIR)
+        assert report.status == "unverified"
+        assert report.motion_ready is False
+
+    def test_model_joint_order_mismatch_blocks_motion(self):
+        profile = load_profile()
+        profile.kinematics.joint_order[0] = "wrong_joint"
+        report = build_compatibility_report(
+            profile,
+            RobotCapabilities(
+                device_id="controller",
+                adapter="esp32_servo",
+                actuator_count=6,
+                joint_control=True,
+                joint_feedback=True,
+                emergency_stop_input=True,
+            ),
+            environment="hardware",
+            model_path_base=PROFILE_DIR,
+        )
+        assert report.status == "blocked"
+        assert report.motion_ready is False
+        assert any(issue.code in {
+            "profile_invalid", "urdf_joint_order_mismatch", "urdf_unavailable_or_invalid"
+        } for issue in report.checks)
+
+    def test_same_symbolic_benchmark_graph_has_profile_specific_joint_plans(self):
+        benchmark = json.loads(
+            (RECOVERGRAPH / "benchmarks" / "m6_pick_red_cube.task.json").read_text())
+        graph = benchmark["task_graph"]
+        for profile_id, plans in benchmark["step_plans_by_profile"].items():
+            profile = load_profile(
+                DESKTOP_PROFILE if profile_id == "desktop-arm-001" else ROS2_PROFILE)
+            raw = plans["pick-red"]["trajectory"]
+            assert raw["joint_names"] == profile.joint_order
+            assert len(raw["positions"]) == 2
+            assert all(len(point) == len(profile.joint_order) for point in raw["positions"])
+            assert graph["subgoals"][0]["skill"] == "pick"
+            assert graph["subgoals"][0]["args"]["obj"] == "red_cube"
+
+
+class TestAdapterRegistryM6:
+    def test_ros2_and_vendor_factories_are_registered_lazily(self):
+        registry = default_registry()
+        ros2 = registry.create("ros2", FakeRos2Transport())
+        assert isinstance(ros2, Ros2Adapter)
+        vendor = registry.create("vendor_sdk", FakeVendorDriver())
+        assert isinstance(vendor, VendorSdkAdapter)
