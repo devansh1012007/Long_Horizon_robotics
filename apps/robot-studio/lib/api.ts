@@ -109,10 +109,13 @@ export const robotStudioApi = {
 
   profile: (id: string) =>
     request<RobotProfileExport>(`robots/${encodeURIComponent(id)}/profile`),
-  validateProfile: (profile: RobotProfileDocument) =>
+  validateProfile: (payload: {
+    profile?: RobotProfileDocument;
+    profile_yaml?: string;
+  }) =>
     request<RobotProfileValidation>("profiles/validate", {
       method: "POST",
-      body: JSON.stringify({ profile }),
+      body: JSON.stringify(payload),
     }),
 
   tasks: (id: string) =>
