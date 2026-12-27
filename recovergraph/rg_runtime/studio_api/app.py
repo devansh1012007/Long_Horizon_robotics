@@ -73,7 +73,8 @@ class TaskCreateRequest(BaseModel):
 
 
 class ProfileValidationRequest(BaseModel):
-    profile: dict
+    profile: dict | None = None
+    profile_yaml: str | None = Field(default=None, min_length=1, max_length=64 * 1024)
 
 
 class TaskStepRequest(BaseModel):
@@ -421,8 +422,17 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
     ):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
+        if (payload.profile is None) == (payload.profile_yaml is None):
+            raise HTTPException(
+                status_code=422,
+                detail="provide exactly one of profile (JSON object) or profile_yaml",
+            )
         try:
-            profile = RobotProfile.from_dict(payload.profile)
+            profile = (
+                RobotProfile.from_yaml_string(payload.profile_yaml)
+                if payload.profile_yaml is not None
+                else RobotProfile.from_dict(payload.profile)
+            )
         except (RobotProfileError, TypeError, ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
