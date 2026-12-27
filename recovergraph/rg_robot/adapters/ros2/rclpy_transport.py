@@ -7,7 +7,6 @@ are sent through FollowJointTrajectory actions, not raw joint command topics.
 from __future__ import annotations
 
 import threading
-import time
 from typing import Callable
 
 
@@ -54,6 +53,7 @@ class RclpyRos2Transport:
             from sensor_msgs.msg import JointState
             from std_msgs.msg import Bool
             from control_msgs.action import FollowJointTrajectory
+            from trajectory_msgs.msg import JointTrajectoryPoint
         except ImportError as exc:
             raise Ros2UnavailableError(
                 "rclpy, sensor_msgs, std_msgs and control_msgs are required; "
@@ -62,6 +62,7 @@ class RclpyRos2Transport:
 
         self._rclpy = rclpy
         self._action_type = FollowJointTrajectory
+        self._joint_trajectory_point_type = JointTrajectoryPoint
         self._on_joint_state = on_joint_state
         self._on_estop = on_estop
         try:
@@ -142,7 +143,7 @@ class RclpyRos2Transport:
                 if nanoseconds >= 1_000_000_000:
                     seconds += 1
                     nanoseconds -= 1_000_000_000
-                point = self._action_type.Goal().trajectory.points.__class__._TYPE()
+                point = self._joint_trajectory_point_type()
                 point.positions = list(positions)
                 point.time_from_start = Duration(sec=seconds, nanosec=nanoseconds)
                 goal.trajectory.points.append(point)
