@@ -27,6 +27,10 @@ type Props = {
   leaseSession: string | null;
   calibrationActive: boolean;
   cameraAvailable: boolean;
+  jointControlAvailable: boolean;
+  measuredFeedbackAvailable: boolean;
+  estopInputAvailable: boolean;
+  hardwareEnvironment: boolean;
   gripperAvailable: boolean;
   onAcquireLease: () => void;
 };
@@ -233,6 +237,10 @@ export function TasksWorkspace({
   leaseSession,
   calibrationActive,
   cameraAvailable,
+  jointControlAvailable,
+  measuredFeedbackAvailable,
+  estopInputAvailable,
+  hardwareEnvironment,
   gripperAvailable,
   onAcquireLease,
 }: Props) {
@@ -244,14 +252,18 @@ export function TasksWorkspace({
   const inFlight = useRef(false);
   const robotId = robot.robot.id;
 
+  const physicalSafetyReady = !hardwareEnvironment
+    || (measuredFeedbackAvailable && estopInputAvailable);
   const canExecute = connected && Boolean(leaseSession) && calibrationActive
-    && cameraAvailable && gripperAvailable;
+    && cameraAvailable && jointControlAvailable && physicalSafetyReady;
   const prerequisites: Array<[string, boolean]> = [
     ["Local robot connected", connected],
     ["Active operator control lease", Boolean(leaseSession)],
     ["Approved calibration loaded by runtime", calibrationActive],
     ["Fresh camera preview available", cameraAvailable],
-    ["Profile gripper + adapter capability", gripperAvailable],
+    ["Joint-control capability", jointControlAvailable],
+    ["Measured feedback (required on hardware)", !hardwareEnvironment || measuredFeedbackAvailable],
+    ["Fresh physical e-stop input (required on hardware)", !hardwareEnvironment || estopInputAvailable],
   ];
 
   const refresh = useCallback(async (quiet = false) => {
@@ -362,7 +374,7 @@ export function TasksWorkspace({
             className="mt-3 w-full rounded-lg border border-slate-800 bg-slate-900 p-3 font-mono text-[10px] leading-relaxed text-slate-200 outline-none focus:border-cyan-500/60"
           />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[10px] text-slate-500">No IK or automatic trajectory generation is performed by this workspace.</p>
+            <p className="text-[10px] text-slate-500">No IK or automatic trajectory generation is performed by this workspace. Gripper support is required only for pick/place steps.</p>
             <button
               type="button"
               onClick={() => void createTask()}
@@ -448,7 +460,11 @@ export function TasksWorkspace({
                     <StepCard
                       key={step.step_id}
                       step={step}
-                      canExecute={canExecute}
+                      canExecute={
+                        canExecute && (
+                          !["pick", "place"].includes(step.skill) || gripperAvailable
+                        )
+                      }
                       busy={busy}
                       onReview={() => setConfirmation({ kind: "execute", taskId: task.task_id, stepId: step.step_id })}
                       onRevalidate={() => void revalidate(task.task_id, step.step_id)}
