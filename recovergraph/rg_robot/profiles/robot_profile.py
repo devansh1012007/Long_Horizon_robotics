@@ -12,6 +12,10 @@ triggers revalidation (§15.4).
 """
 from __future__ import annotations
 
+import json
+import math
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,6 +51,27 @@ class KinematicsSpec:
                 "base_frame": self.base_frame, "tool_frame": self.tool_frame,
                 "joint_order": list(self.joint_order)}
 
+
+@dataclass
+class CoordinateConventionSpec:
+    """Explicit robot base convention; lengths use metres and angles radians."""
+
+    linear_unit: str = "m"
+    angular_unit: str = "rad"
+    handedness: str = "right_handed"
+    forward_axis: str = "+x"
+    left_axis: str = "+y"
+    up_axis: str = "+z"
+
+    def to_dict(self) -> dict:
+        return {
+            "linear_unit": self.linear_unit,
+            "angular_unit": self.angular_unit,
+            "handedness": self.handedness,
+            "forward_axis": self.forward_axis,
+            "left_axis": self.left_axis,
+            "up_axis": self.up_axis,
+        }
 
 @dataclass
 class ActuatorSpec:
@@ -115,10 +140,22 @@ class CommunicationSpec:
     port: str | None = None                  # device path or host
     baud_rate: int = 115200
     heartbeat_ms: int = 250
+    joint_state_topic: str = "/joint_states"
+    trajectory_action: str = "/joint_trajectory_controller/follow_joint_trajectory"
+    gripper_action: str | None = None
+    gripper_joint: str | None = None
+    estop_topic: str | None = None
 
     def to_dict(self) -> dict:
-        return {"transport": self.transport, "port": self.port,
-                "baud_rate": self.baud_rate, "heartbeat_ms": self.heartbeat_ms}
+        return {
+            "transport": self.transport, "port": self.port,
+            "baud_rate": self.baud_rate, "heartbeat_ms": self.heartbeat_ms,
+            "joint_state_topic": self.joint_state_topic,
+            "trajectory_action": self.trajectory_action,
+            "gripper_action": self.gripper_action,
+            "gripper_joint": self.gripper_joint,
+            "estop_topic": self.estop_topic,
+        }
 
 
 @dataclass
@@ -133,6 +170,8 @@ class RobotProfile:
     workspace: WorkspaceSpec = field(default_factory=WorkspaceSpec)
     safety: SafetySpec = field(default_factory=SafetySpec)
     communication: CommunicationSpec = field(default_factory=CommunicationSpec)
+    coordinate_convention: CoordinateConventionSpec = field(
+        default_factory=CoordinateConventionSpec)
     calibration_version: int = 0
 
     # -- construction -------------------------------------------------------- #
@@ -180,19 +219,62 @@ class RobotProfile:
             communication=CommunicationSpec(
                 **{k: v for k, v in d.get("communication", {}).items()
                    if k in CommunicationSpec().__dataclass_fields__}),
+            coordinate_convention=CoordinateConventionSpec(
+                **d.get("coordinate_convention", {})),
             calibration_version=int(d.get("calibration_version", 0)),
         )
         profile.validate()
         return profile
 
     @staticmethod
-    def from_yaml(path: str | Path) -> RobotProfile:
-        import yaml  # local import: pyyaml is a recovergraph dependency
-        with open(path, "r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+    def from_yaml_string(source: str) -> RobotProfile:
+        import yaml
+        if not isinstance(source, str) or not source.strip():
+            raise RobotProfileError("YAML profile source must be non-empty text")
+        try:
+            data = yaml.safe_load(source)
+        except yaml.YAMLError as exc:
+            raise RobotProfileError(f"invalid profile YAML: {exc}") from exc
         if not isinstance(data, dict):
-            raise RobotProfileError(f"profile {path} is not a mapping")
+            raise RobotProfileError("YAML profile document must be a mapping")
         return RobotProfile.from_dict(data)
+
+    @staticmethod
+    def from_yaml(path: str | Path) -> RobotProfile:
+        source_path = Path(path).expanduser()
+        try:
+            source = source_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RobotProfileError(f"cannot read profile {source_path}: {exc}") from exc
+        return RobotProfile.from_yaml_string(source)
+
+    @staticmethod
+    def from_json(source: str) -> RobotProfile:
+        if not isinstance(source, str) or not source.strip():
+            raise RobotProfileError("JSON profile source must be non-empty text")
+        def reject_constant(value: str):
+            raise ValueError(f"non-finite JSON number {value!r} is not allowed")
+        try:
+            data = json.loads(source, parse_constant=reject_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise RobotProfileError(f"invalid profile JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise RobotProfileError("JSON profile document must be an object")
+        return RobotProfile.from_dict(data)
+
+    @staticmethod
+    def from_file(path: str | Path) -> RobotProfile:
+        source_path = Path(path).expanduser()
+        suffix = source_path.suffix.lower()
+        try:
+            source = source_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RobotProfileError(f"cannot read profile {source_path}: {exc}") from exc
+        if suffix == ".json":
+            return RobotProfile.from_json(source)
+        if suffix in {".yaml", ".yml"}:
+            return RobotProfile.from_yaml_string(source)
+        raise RobotProfileError("profile extension must be .json, .yaml or .yml")
 
     def to_dict(self) -> dict:
         out = {
@@ -203,16 +285,65 @@ class RobotProfile:
             "workspace": self.workspace.to_dict(),
             "safety": self.safety.to_dict(),
             "communication": self.communication.to_dict(),
+            "coordinate_convention": self.coordinate_convention.to_dict(),
             "calibration_version": self.calibration_version,
         }
         if self.gripper is not None:
             out["gripper"] = self.gripper.to_dict()
         return out
 
-    def to_yaml(self, path: str | Path) -> None:
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=False, allow_nan=False)
+
+    def to_yaml_string(self) -> str:
         import yaml
-        with open(path, "w", encoding="utf-8") as fh:
-            yaml.safe_dump(self.to_dict(), fh, sort_keys=False)
+        return yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)
+
+    @staticmethod
+    def _atomic_write(path: str | Path, content: str) -> None:
+        destination = Path(path).expanduser()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n",
+                dir=destination.parent, prefix=f".{destination.name}.",
+                suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, destination)
+            try:
+                directory_fd = os.open(destination.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def to_yaml(self, path: str | Path) -> None:
+        self._atomic_write(path, self.to_yaml_string())
+
+    def to_json_file(self, path: str | Path) -> None:
+        self._atomic_write(path, self.to_json() + "\n")
+
+    def export_file(self, path: str | Path) -> None:
+        suffix = Path(path).suffix.lower()
+        if suffix in {".yaml", ".yml"}:
+            self.to_yaml(path)
+        elif suffix == ".json":
+            self.to_json_file(path)
+        else:
+            raise RobotProfileError("profile export extension must be .json, .yaml or .yml")
 
     # -- derived views --------------------------------------------------------- #
     @property
