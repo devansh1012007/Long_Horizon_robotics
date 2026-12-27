@@ -121,7 +121,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 
 ## Milestone 5 — Verified manipulation and outcome-driven recovery
 
-Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. CI is pending.
+Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI passed on commit `59fb0d9d26ad4d6dd01c8e3b839d8971c513b9da`, workflow `51940217448`.
 
 - [x] Added a per-robot `ManipulationTaskManager` that accepts an operator-authored task DAG and an explicit profile-ordered trajectory for each subgoal.
 - [x] Added task registration, inspection, single-step execution, recovery approval and no-motion revalidation endpoints to the loopback Robot Studio gateway.
@@ -133,11 +133,11 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. CI is pen
 - [x] Requires a writable per-robot JSONL execution ledger before manipulation; appends and fsyncs the approval record before actuator motion, and persists trajectory, gripper, verification and diagnosis events.
 - [x] Failed effects are diagnosed, affected task graph state is marked stale, and a recovery proposal is recorded. No automatic retries or generated recovery motions are performed.
 - [x] Recovery motion requires a proposed action, a separately operator-authored trajectory, the current lease and another explicit confirmation. Revalidation uses a fresh persisted observation and no motion.
-- [x] Added a cancellation event, serialized runtime execution lock and per-segment lease revalidation. The software-stop route can reach the adapter while a task trajectory is running.
+- [x] Added a stop-generation cancellation token, serialized runtime execution lock and per-segment lease revalidation. Software stop remains out-of-band; Connect and lease acquisition are blocked during adapter teardown.
 - [x] Added simulation/API tests for successful pick plus gripper close, failed effect/no auto-retry, stale and low-confidence observations, class mismatch, release-state verification, explicit confirmation, lease requirement, missing ledger, missing gripper capability and concurrent stop.
 - [x] Added a task plan submission body cap of 1 MiB; other gateway mutations retain their 64 KiB cap.
 - [x] Updated [Robot Studio operations/safety guide](apps/robot-studio/README.md) with ledger bootstrap and M5 boundaries.
-- [ ] Full CI verification — pending on M5.
+- [x] Full CI passed on current M5 code head `59fb0d9d26ad4d6dd01c8e3b839d8971c513b9da`, workflow `51940217448`: engine + RecoverGraph pytest, dashboard build, native protocol + PlatformIO ESP32 firmware build, engine/dashboard container images, and GHCR Compose validation.
 - [ ] Physical arm, gripper, camera, ESP32 and emergency-stop validation — not performed.
 
 ### M5 persistence and hardware boundary
@@ -152,8 +152,7 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. CI is pen
 
 ## Next phases
 
-1. Milestone 5 — end-to-end manipulation with camera outcome verification, diagnosis and recovery.
-2. Milestone 6 — second-arm/vendor adapter conformance and compatibility report.
+1. Milestone 6 — ROS 2 / vendor adapter conformance, second-arm compatibility, and validated profile import/export.
 
 ## Verification policy
 
