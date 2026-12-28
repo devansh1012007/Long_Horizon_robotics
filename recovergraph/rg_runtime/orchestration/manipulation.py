@@ -415,12 +415,12 @@ class ManipulationTaskManager:
             by_class.setdefault(str(track.class_name), []).append(track)
         if normalized_gripper in {"closed", "holding"}:
             for object_class, candidates in by_class.items():
-                if any(
-                    np.asarray(track.position, dtype=float).shape == (3,)
-                    and np.all(np.isfinite(np.asarray(track.position, dtype=float)))
-                    and float(track.position[2]) >= 0.05
-                    for track in candidates
-                ):
+                if len(candidates) != 1:
+                    continue
+                track = candidates[0]
+                position = np.asarray(track.position, dtype=float)
+                if (position.shape == (3,) and np.all(np.isfinite(position))
+                        and float(position[2]) >= 0.05):
                     facts.add(f"holding({object_class})")
 
         def bounds(track):
@@ -434,13 +434,17 @@ class ManipulationTaskManager:
             return position, dimensions * 0.5
 
         for object_class, objects in by_class.items():
+            # Class-only predicates are ambiguous when multiple objects of
+            # the same detector class are simultaneously visible.
+            if len(objects) != 1:
+                continue
             for object_track in objects:
                 object_bounds = bounds(object_track)
                 if object_bounds is None:
                     continue
                 object_position, object_half = object_bounds
                 for region_class, regions in by_class.items():
-                    if region_class == object_class:
+                    if region_class == object_class or len(regions) != 1:
                         continue
                     for region_track in regions:
                         region_bounds = bounds(region_track)
@@ -723,7 +727,8 @@ class ManipulationTaskManager:
                     f"unsupported task precondition {predicate!r}; no motion is authorized")
             head, raw_args = predicate.split("(", 1)
             args = [part.strip() for part in raw_args[:-1].split(",")]
-            if len(args) != 1 or not args[0]:
+            expected_arity = 2 if head in {"in", "on"} else 1
+            if len(args) != expected_arity or any(not value for value in args):
                 raise ManipulationTaskError(f"invalid task precondition {predicate!r}")
             object_class = args[0]
             candidates = [
@@ -731,9 +736,9 @@ class ManipulationTaskManager:
                 if getattr(track, "class_name", None) == object_class
             ]
             if head == "reachable":
-                if not candidates:
+                if len(candidates) != 1:
                     raise ManipulationTaskError(
-                        f"precondition reachable({object_class}) is not confirmed by a fresh visible track")
+                        f"precondition reachable({object_class}) requires exactly one current matching object track")
                 lower = np.asarray(self.runtime.profile.workspace.min, dtype=float)
                 upper = np.asarray(self.runtime.profile.workspace.max, dtype=float)
                 reachable = False
@@ -752,7 +757,7 @@ class ManipulationTaskManager:
                     raise ManipulationTaskError(
                         f"precondition holding({object_class}) is not confirmed by gripper and camera")
                 continue
-            if head in {"in", "on"} and len(args) == 2:
+            if head in {"in", "on"}:
                 if predicate not in scene_facts:
                     raise ManipulationTaskError(
                         f"precondition {predicate} is not confirmed by current 3D camera tracks")
