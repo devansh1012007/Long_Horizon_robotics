@@ -117,10 +117,15 @@ def _collision_spheres_at(
             )
             radius = shape.bounding_radius
             assert radius is not None
+            local_center = np.asarray(shape.bounding_center, dtype=float)
+            world_center = (
+                collision_transform[:3, :3] @ local_center
+                + collision_transform[:3, 3]
+            )
             spheres.append(CollisionSphere(
                 link_name=link_name,
                 geometry_name=shape.name,
-                center=collision_transform[:3, 3].copy(),
+                center=world_center.copy(),
                 radius_m=radius,
             ))
     return True, (), (), spheres
@@ -136,8 +141,8 @@ def inspect_self_collision(
 
     The configured URDF collision model must cover every link in the selected
     base-to-tool chain. Adjacent links are excluded because their collision
-    volumes commonly overlap at their connecting joint. Meshes are reported
-    as unsupported rather than approximated from their scale metadata.
+    volumes commonly overlap at their connecting joint. Unresolved meshes
+    are unsupported; resolved meshes use vertex-derived enclosing spheres.
     """
     if not math.isfinite(margin_m) or margin_m < 0:
         raise ValueError("margin_m must be finite and non-negative")
@@ -193,8 +198,9 @@ def inspect_scene_clearance(
 
     Each obstacle is a tuple of name, XYZ position in metres and radius in
     metres. Link primitives use conservative enclosing spheres, so this
-    checks the physical link volume rather than joint-frame points. Meshes
-    and incomplete link models fail closed and are never silently skipped.
+    checks the physical link volume rather than joint-frame points. Resolved
+    meshes use vertex-derived bounds; unresolved assets and incomplete models
+    fail closed and are never silently skipped.
     """
     if not math.isfinite(margin_m) or margin_m < 0:
         raise ValueError("margin_m must be finite and non-negative")
