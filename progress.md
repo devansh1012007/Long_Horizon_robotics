@@ -167,6 +167,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added a threaded transport regression test that issues stop while goal acceptance is pending and verifies the goal is cancelled and never reported successful.
 - [x] Made a configured ROS 2 e-stop monitor fail closed when its sample is missing, stale or future-dated: the adapter reports a device fault while preserving the separate asserted-e-stop signal.
 - [x] Added tests for stale and future e-stop samples, and for distinguishing a fresh asserted e-stop from monitor loss.
+- [x] Fixed vendor adapter identity across the runtime boundary: namespaced provider identifiers (`vendor:<provider>`) are accepted for profiles configured as `vendor_sdk`, while lookalike unscoped prefixes are rejected by the adapter and compatibility report.
+- [x] Added a LocalRobotRuntime integration test proving a vendor adapter with a namespaced provider identity can complete the runtime handshake and retain its provider identifier in diagnostics.
 - [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
 - [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
 
