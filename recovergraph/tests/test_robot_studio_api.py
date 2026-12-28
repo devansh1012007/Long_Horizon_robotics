@@ -1106,6 +1106,58 @@ class TestVerifiedManipulationTasks:
         assert len(adapter.commands) == 1
         assert len(adapter.gripper_commands) == 1
 
+    def test_task_graph_size_limits_reject_oversized_graphs(self):
+        client, _, _ = make_client()
+        subgoals = [
+            {
+                "id": f"move-{index}",
+                "skill": "move",
+                "args": {"obj": f"object-{index}"},
+                "pre": [],
+                "eff": [f"pose(object-{index})"],
+            }
+            for index in range(129)
+        ]
+        oversized_nodes = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json={
+                "task_graph": {
+                    "task_id": "too-many-nodes",
+                    "goal": "oversized graph",
+                    "subgoals": subgoals,
+                    "depends_on": [],
+                    "invariants": [],
+                },
+                "step_plans": {},
+            },
+        )
+        assert oversized_nodes.status_code == 422
+        assert "at most 128 subgoals" in oversized_nodes.json()["detail"]
+
+        oversized_edges = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json={
+                "task_graph": {
+                    "task_id": "too-many-edges",
+                    "goal": "oversized graph",
+                    "subgoals": [{
+                        "id": "move-one",
+                        "skill": "move",
+                        "args": {"obj": "object-one"},
+                        "pre": [],
+                        "eff": ["pose(object-one)"],
+                    }],
+                    "depends_on": [["move-one", "move-one", []]] * 257,
+                    "invariants": [],
+                },
+                "step_plans": {},
+            },
+        )
+        assert oversized_edges.status_code == 422
+        assert "at most 256 dependency edges" in oversized_edges.json()["detail"]
+
     def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
         client, adapter, registry, _session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
