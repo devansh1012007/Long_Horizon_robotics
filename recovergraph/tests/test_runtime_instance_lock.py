@@ -98,6 +98,8 @@ def test_default_lock_path_is_stable_per_robot_and_separates_robot_ids():
 def test_lock_object_cannot_be_reused_for_a_different_owner(tmp_path):
     lock = RuntimeInstanceLock(tmp_path / "runtime.lock")
     lock.acquire(robot_id="arm-a", runtime_id="runtime-a")
+    with pytest.raises(RuntimeInstanceLockError, match="already holds"):
+        lock.acquire(robot_id="arm-a", runtime_id="runtime-a")
     with pytest.raises(RuntimeInstanceLockError, match="different robot/runtime"):
         lock.acquire(robot_id="arm-b", runtime_id="runtime-b")
     assert lock.diagnostics()["owner"]["robot_id"] == "arm-a"

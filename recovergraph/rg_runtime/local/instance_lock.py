@@ -85,7 +85,9 @@ class RuntimeInstanceLock:
                     raise RuntimeInstanceLockError(
                         "this lock object already owns a different robot/runtime identity"
                     )
-                return dict(current)
+                raise RuntimeInstanceLockError(
+                    "this lock object already holds its runtime ownership lock"
+                )
 
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

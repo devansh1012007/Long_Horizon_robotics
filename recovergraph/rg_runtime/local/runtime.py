@@ -86,6 +86,7 @@ class LocalRobotRuntime:
         self.state_machine = RobotExecutionStateMachine()
         self.ledger = ExecutionLedger()
         self._execution_lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
         self._connected = False
         self._last_diagnostics: list[str] = []
         simulation_environments = {
@@ -107,6 +108,10 @@ class LocalRobotRuntime:
         return getattr(self.adapter, "environment", "unknown")
 
     def connect(self) -> dict:
+        with self._lifecycle_lock:
+            return self._connect_locked()
+
+    def _connect_locked(self) -> dict:
         if self._connected:
             raise RuntimeStateError("runtime is already connected")
         self.profile.validate()
@@ -709,10 +714,11 @@ class LocalRobotRuntime:
             self.state_machine.transition(ExecutionState.IDLE, "operator stop requested")
 
     def disconnect(self) -> None:
-        # Serialize adapter teardown with trajectory/gripper commands. Stop
-        # remains out-of-band and must be requested before waiting on this lock.
-        with self._execution_lock:
-            self._disconnect_locked()
+        # Serialize connect/disconnect lifecycle operations. The execution lock
+        # then waits for bounded motion work; stop remains out-of-band.
+        with self._lifecycle_lock:
+            with self._execution_lock:
+                self._disconnect_locked()
 
     def _disconnect_locked(self) -> None:
         if not self._connected:

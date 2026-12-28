@@ -38,7 +38,7 @@ from rg_robot.interfaces.robot_adapter import (
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
 from rg_robot.trajectory.joint_trajectory import JointTrajectory, TrajectoryError
-from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError
+from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError, RuntimeStateError
 
 
 RECOVERGRAPH = Path(__file__).resolve().parents[1]
@@ -1739,4 +1739,55 @@ class TestExclusiveHardwareRuntimeOwnership:
         driver.disconnect = original_disconnect
         runtime.disconnect()
         assert runtime.instance_lock.held is False
+
+
+
+
+    def test_same_runtime_concurrent_connect_is_serialized(self, tmp_path):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original_connect = driver.connect
+        entered = threading.Event()
+        release = threading.Event()
+        calls = {"connect": 0}
+
+        def blocked_connect(selected_profile):
+            calls["connect"] += 1
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("test did not release the blocked adapter connect")
+            original_connect(selected_profile)
+
+        driver.connect = blocked_connect
+        runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(driver),
+            instance_lock_path=tmp_path / "same-runtime.lock",
+        )
+        results = []
+
+        def connect_worker():
+            try:
+                results.append(runtime.connect())
+            except Exception as exc:
+                results.append(exc)
+
+        first = threading.Thread(target=connect_worker)
+        second = threading.Thread(target=connect_worker)
+        first.start()
+        assert entered.wait(timeout=5)
+        second.start()
+        # The second call must wait on the runtime lifecycle mutex rather than
+        # entering the adapter concurrently with the first connect.
+        time.sleep(0.05)
+        assert calls["connect"] == 1
+        release.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert calls["connect"] == 1
+        assert sum(isinstance(value, dict) for value in results) == 1
+        assert sum(isinstance(value, RuntimeStateError) for value in results) == 1
+        runtime.disconnect()
 
