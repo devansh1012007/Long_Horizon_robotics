@@ -76,6 +76,8 @@ class ArticulatedSafetySupervisor:
                  table_z: float = 0.0,
                  max_condition_number: float = 50.0,
                  require_collision_geometry: bool = True):
+        if not isinstance(require_collision_geometry, bool):
+            raise ValueError("require_collision_geometry must be a boolean")
         self.profile = profile
         self.kinematics = kinematics or self._try_load_model(profile)
         self.perception_max_age_s = perception_max_age_s
