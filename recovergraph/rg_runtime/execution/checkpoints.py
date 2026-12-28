@@ -8,6 +8,7 @@ when independent tamper evidence is required.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -59,11 +60,12 @@ def _load_private_key(path: str | Path):
     serialization, private_type, _ = _crypto_types()
     key_path = Path(path).expanduser()
     try:
+        from cryptography.exceptions import UnsupportedAlgorithm
         key = serialization.load_pem_private_key(
             key_path.read_bytes(),
             password=None,
         )
-    except (OSError, TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, UnsupportedAlgorithm) as exc:
         raise LedgerCheckpointError(
             f"cannot load unencrypted PEM private key {key_path}: {exc}"
         ) from exc
@@ -76,8 +78,9 @@ def _load_public_key(path: str | Path):
     serialization, _, public_type = _crypto_types()
     key_path = Path(path).expanduser()
     try:
+        from cryptography.exceptions import UnsupportedAlgorithm
         key = serialization.load_pem_public_key(key_path.read_bytes())
-    except (OSError, TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError, UnsupportedAlgorithm) as exc:
         raise LedgerCheckpointError(
             f"cannot load PEM public key {key_path}: {exc}"
         ) from exc
@@ -140,7 +143,7 @@ def _canonical_checkpoint_payload(document: dict[str, Any]) -> dict[str, Any]:
         raise LedgerCheckpointError("signature must be base64 text")
     try:
         signature_bytes = base64.b64decode(signature, validate=True)
-    except (ValueError, TypeError) as exc:
+    except (binascii.Error, ValueError, TypeError) as exc:
         raise LedgerCheckpointError("signature is not valid base64") from exc
     if len(signature_bytes) != 64:
         raise LedgerCheckpointError("Ed25519 signatures must be exactly 64 bytes")
@@ -299,15 +302,11 @@ def verify_checkpoint(
         raise LedgerCheckpointError("public key fingerprint does not match checkpoint key_id")
 
     signature = base64.b64decode(document["signature"], validate=True)
+    from cryptography.exceptions import InvalidSignature
     try:
         public_key.verify(signature, _canonical_json(payload))
-    except Exception as exc:
-        # cryptography exposes InvalidSignature; catch only the verification
-        # boundary so parser and filesystem errors remain actionable.
-        from cryptography.exceptions import InvalidSignature
-        if isinstance(exc, InvalidSignature):
-            raise LedgerCheckpointError("checkpoint signature is invalid") from exc
-        raise
+    except InvalidSignature as exc:
+        raise LedgerCheckpointError("checkpoint signature is invalid") from exc
 
     ledger_file = Path(ledger_path).expanduser()
     try:

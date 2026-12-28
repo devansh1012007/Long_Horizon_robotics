@@ -256,3 +256,37 @@ def test_checkpoint_verification_rejects_ledger_tampering(signed_ledger):
             checkpoint_path=checkpoint_path,
             public_key_path=public_path,
         )
+
+
+
+def test_checkpoint_rejects_malformed_base64_signature(signed_ledger):
+    ledger_path, checkpoint_path, _, public_path, _ = signed_ledger
+    document = json.loads(checkpoint_path.read_text())
+    document["signature"] = "not valid base64!"
+    checkpoint_path.write_text(json.dumps(document) + "\n")
+
+    with pytest.raises(LedgerCheckpointError, match="signature is not valid base64"):
+        verify_checkpoint(
+            ledger_path,
+            checkpoint_path=checkpoint_path,
+            public_key_path=public_path,
+        )
+
+
+def test_checkpoint_rejects_non_ed25519_public_key(signed_ledger, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    ledger_path, checkpoint_path, _, _, _ = signed_ledger
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_path = tmp_path / "rsa-public.pem"
+    public_path.write_bytes(rsa_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ))
+
+    with pytest.raises(LedgerCheckpointError, match="public key must be an Ed25519"):
+        verify_checkpoint(
+            ledger_path,
+            checkpoint_path=checkpoint_path,
+            public_key_path=public_path,
+        )
