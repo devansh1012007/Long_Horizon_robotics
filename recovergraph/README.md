@@ -164,3 +164,42 @@ All six stages of the full-application plan completed; 242-test suite green.
 
 Gates: G1 PASS, G2 PASS, G3 PASS, G4 4-of-5 (criterion 3 failed as
 measured; the pre-registered fallback for *vanishing gains* does not apply).
+
+
+## Robotics platform: Milestone 1 articulated simulation
+
+The robotics-platform work is additive to the research pipeline described
+above. Platform Milestone 1 now includes a profile-driven articulated MuJoCo
+preview under rgsim/articulated/. It does not replace the mocap-hand
+research backend or change the archived experiment results.
+
+Install the optional simulator dependency:
+
+    pip install -e ".[dev,simulation]"
+
+Load the bundled six-axis arm. The URDF path is resolved relative to the
+profile YAML file:
+
+    from rgsim.articulated import ArticulatedRobotWorld
+
+    world = ArticulatedRobotWorld.from_profile_file(
+        "rg_robot/profiles/examples/desktop_arm_001.yaml"
+    )
+    frame = world.frame()
+    world.move_to_joint_positions(
+        {name: 0.1 for name in world.joint_order},
+        duration_s=0.5,
+    )
+    animated_frame = world.frame()
+
+Frames expose profile-ordered joint positions and velocities, link world
+transforms, tool pose, simulation time and the mujoco_simulation
+environment label. Link geometry is currently approximated with capsules
+inferred from URDF joint offsets; URDF meshes and calibrated collision
+geometry are not imported yet. The preview is not a physical-robot model or
+a safety certification.
+
+The next platform milestones remain separate: Milestone 2 (local runtime
+and ESP32 bring-up), Milestone 3 (real camera capture and calibration),
+Milestone 4 (Robot Studio frontend and visual viewer), Milestone 5
+(end-to-end manipulation) and Milestone 6 (second-arm compatibility).
