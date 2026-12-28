@@ -39,6 +39,8 @@ class RobotStudioHandle:
     perception_lock: threading.RLock = field(default_factory=threading.RLock)
     armed_session_id: str | None = None
     disconnecting: bool = False
+    task_execution_active: bool = False
+    active_motion_cancel_event: threading.Event | None = None
     last_safety_verdict: dict | None = None
     kinematics: Kinematics | None = None
     kinematics_error: str | None = None
@@ -300,6 +302,9 @@ class RobotStudioRegistry:
             return
         try:
             with handle.lock:
+                handle.disconnecting = True
+                if handle.active_motion_cancel_event is not None:
+                    handle.active_motion_cancel_event.set()
                 if handle.manipulation_manager is not None:
                     handle.manipulation_manager.request_stop()
                 lease = handle.active_lease()
