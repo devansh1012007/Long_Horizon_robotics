@@ -187,8 +187,15 @@ class ArticulatedSafetySupervisor:
                     raise ValueError(
                         "scene objects must be (name, position, radius) tuples"
                     )
+                if scene.held is not None and (
+                    not isinstance(scene.held, str) or not scene.held.strip()
+                ):
+                    raise ValueError(
+                        "held object name must be a non-empty string or None"
+                    )
                 obstacles = [
-                    item for item in scene_items if item[0] != scene.held
+                    item for item in scene_items
+                    if scene.held is None or item[0] != scene.held
                 ]
             except (TypeError, ValueError) as exc:
                 violations.append({
