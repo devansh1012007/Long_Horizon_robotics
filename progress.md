@@ -340,8 +340,11 @@ Active on \`phase/m10-exclusive-hardware-runtime\`, based on M9 merge commit
 - [x] Retain the lock if teardown cannot be confirmed, and expose lock path/owner metadata in diagnostics.
 - [x] Use a stable per-user default path and allow an explicit lock path for deployment coordination.
 - [x] Add same-process and cross-process lock tests plus runtime integration tests for adapter exclusion and handshake-failure cleanup.
-- [ ] Run M10 Python/RecoverGraph and full push/PR/container CI.
+- [x] Run M10 Python/RecoverGraph, dashboard, ESP32 firmware and container/Compose CI on both push and PR heads (all four jobs green; runs #366 and #367).
 - [ ] Validate lock behavior on the target Linux edge host and through the actual service supervisor.
+
+Merged commit: `8f1ce9f475b92eed6be3d07b3e0feba5aa4a162a` (2026-12-28).
+Verified workflows: [push run #366](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52322642780) and [PR run #367](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52322652636); all four required jobs passed on commit `673a702281ec24924371e54e32c028c684ff3ece`.
 
 ### M10 boundary
 
