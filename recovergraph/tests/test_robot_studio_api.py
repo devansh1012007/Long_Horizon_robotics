@@ -1192,3 +1192,202 @@ class TestVerifiedManipulationTasks:
         assert response.json()["steps"][0]["last_outcome"]["reason"] == "operator_stop_before_motion"
         assert adapter.commands == []
         assert adapter.gripper_commands == []
+
+
+    def test_pick_does_not_lift_when_post_grasp_observation_loses_object_identity(self, tmp_path):
+        pre_lift = FakePersistedObservation(z=0.02, record_id="obs-grasped")
+        pre_lift.tracks[0].class_name = "blue_cube"
+        client, adapter, _, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            pre_lift,
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ], tmp_path)
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        response = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "blocked"
+        assert "lift motion was withheld" in response.json()["steps"][0]["last_outcome"]["detail"]
+        assert len(adapter.commands) == 1, "only the approach path may run without pre-lift grasp evidence"
+        assert len(adapter.gripper_commands) == 1
+
+    def test_pick_and_place_plans_require_explicit_preconditions_and_pick_lift_path(self, tmp_path):
+        client, adapter, _, _ = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ], tmp_path)
+        missing_pick_pre = make_pick_task_payload()
+        missing_pick_pre["task_graph"]["subgoals"][0]["pre"] = ["gripper_empty"]
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=missing_pick_pre,
+        )
+        assert response.status_code == 422
+        assert "reachable(red_cube)" in response.json()["detail"]
+
+        missing_lift = make_pick_task_payload()
+        del missing_lift["step_plans"]["pick-red"]["post_gripper_trajectory"]
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=missing_lift,
+        )
+        assert response.status_code == 422
+        assert "post_gripper_trajectory" in response.json()["detail"]
+
+        place_payload = {
+            "task_graph": {
+                "task_id": "place-red-cube",
+                "goal": "Place the red cube",
+                "subgoals": [{
+                    "id": "place-red",
+                    "skill": "place",
+                    "args": {"obj": "red_cube"},
+                    "pre": [],
+                    "eff": ["pose(red_cube)", "gripper_empty"],
+                }],
+                "depends_on": [],
+                "invariants": [],
+            },
+            "step_plans": {
+                "place-red": {
+                    "skill": "place",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.0], [0.05]],
+                    },
+                    "gripper_command": {"open": True},
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.2, 0.0, 0.1, 0.0],
+                    },
+                },
+            },
+        }
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=place_payload,
+        )
+        assert response.status_code == 422
+        assert "holding(red_cube)" in response.json()["detail"]
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
+    def test_uncertain_upstream_pose_invalidates_previously_verified_downstream_step(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from rg_runtime.orchestration import manipulation as manipulation_module
+
+        monkeypatch.setattr(
+            manipulation_module,
+            "diagnose",
+            lambda evidence, skill: SimpleNamespace(
+                argmax="f_pose",
+                to_dict=lambda: {"argmax": "f_pose", "posterior": {"f_pose": 1.0}},
+            ),
+        )
+        monkeypatch.setattr(manipulation_module, "suggest_probe", lambda diagnosis: None)
+        monkeypatch.setattr(
+            manipulation_module,
+            "choose_recovery",
+            lambda *args, **kwargs: SimpleNamespace(
+                to_dict=lambda: {
+                    "chosen": "escalate",
+                    "escalate": True,
+                    "feasible": [],
+                    "cost_terms": {},
+                },
+            ),
+        )
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.09, record_id="obs-before"),
+            FakePersistedObservation(z=0.09, record_id="obs-after-failed"),
+        ], tmp_path)
+        adapter.gripper_state = "closed"
+        payload = {
+            "task_graph": {
+                "task_id": "move-then-place",
+                "goal": "Move and place red cube",
+                "subgoals": [
+                    {
+                        "id": "move-red",
+                        "skill": "move",
+                        "args": {"obj": "red_cube"},
+                        "pre": ["holding(red_cube)"],
+                        "eff": ["pose(red_cube)"],
+                    },
+                    {
+                        "id": "place-red",
+                        "skill": "place",
+                        "args": {"obj": "red_cube"},
+                        "pre": ["holding(red_cube)"],
+                        "eff": ["pose(red_cube)", "gripper_empty"],
+                    },
+                ],
+                "depends_on": [["move-red", "place-red", ["pose(red_cube)"]]],
+                "invariants": [],
+            },
+            "step_plans": {
+                "move-red": {
+                    "skill": "move",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.0], [0.05]],
+                    },
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.3, 0.0, 0.09, 0.0],
+                    },
+                },
+                "place-red": {
+                    "skill": "place",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.05], [0.1]],
+                    },
+                    "gripper_command": {"open": True},
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.3, 0.0, 0.09, 0.0],
+                    },
+                },
+            },
+        }
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        handle = registry.get("studio-test-arm", "operator-a")
+        run = handle.manipulation_manager._runs[task_id]
+        run.steps["place-red"].status = "verified"
+
+        failed = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/move-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert failed.status_code == 200, failed.text
+        steps = {step["step_id"]: step for step in failed.json()["steps"]}
+        assert steps["move-red"]["status"] == "recovery_required"
+        assert steps["place-red"]["status"] == "stale"
+        assert "place-red" in failed.json()["stale_steps"]
+        assert adapter.commands and len(adapter.commands) == 1
+
