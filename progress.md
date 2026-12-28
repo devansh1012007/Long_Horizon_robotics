@@ -174,6 +174,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Extended per-channel calibration regression coverage to smart-servo encoder ticks and step/direction pulse counts/frequencies, with different calibration values on adjacent channels.
 - [x] Made RobotCapabilities manifests strict at construction/deserialization: capability flags must be real booleans, actuator_count must be a non-negative integer, and identity/version fields must be non-empty strings. This prevents values such as JSON `"false"` from being coerced into a truthy safety capability.
 - [x] Added tests for string/integer/null capability flags, invalid actuator counts, direct constructor validation and valid false-valued round trips.
+- [x] Closed a Robot Studio authorization gap: profile validation now requires both the gateway token and an operator ID allow-listed for at least one registered robot; the registry exposes only a boolean authorization check, not robot membership details.
+- [x] Existing authorization regression test verifies an unknown operator receives 401 from the global profile-validation endpoint.
 - [x] Ported the M5 invariant-evidence fix into this branch: task step outcomes and task failure snapshots now include top-level invariant violations, and Robot Studio displays broken invariants with stale-step guidance.
 - [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
 - [x] Added workflow concurrency keyed by PR number or branch ref, cancelling superseded full-suite runs so the latest phase head receives CI capacity instead of leaving every intermediate push queued.
