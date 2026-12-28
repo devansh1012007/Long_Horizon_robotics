@@ -177,6 +177,7 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Closed a Robot Studio authorization gap: profile validation now requires both the gateway token and an operator ID allow-listed for at least one registered robot; the registry exposes only a boolean authorization check, not robot membership details.
 - [x] Existing authorization regression test verifies an unknown operator receives 401 from the global profile-validation endpoint.
 - [x] Moved vendor driver connection into the guarded lifecycle block so a partially successful vendor connect is stopped/disconnected on handshake failure; added a test that simulates this partial-open failure.
+- [x] Hardened low-level actuator input parsing to reject booleans and strings as PWM calibration or joint position/velocity numbers; added tests for these coercion cases.
 - [x] Ported the M5 invariant-evidence fix into this branch: task step outcomes and task failure snapshots now include top-level invariant violations, and Robot Studio displays broken invariants with stale-step guidance.
 - [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
 - [x] Added workflow concurrency keyed by PR number or branch ref, cancelling superseded full-suite runs so the latest phase head receives CI capacity instead of leaving every intermediate push queued.
