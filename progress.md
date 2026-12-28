@@ -119,10 +119,45 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 - An authorized observer can request a software stop, but only the active lease owner can disconnect the robot while a control lease is held. Browser software stop is not a physical emergency-stop circuit or remote reset.
 - No physical robot, camera, or actuator test is claimed.
 
+## Milestone 5 — Verified manipulation and outcome-driven recovery
+
+Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI passed on commit `59fb0d9d26ad4d6dd01c8e3b839d8971c513b9da`, workflow `51940217448`.
+
+- [x] Added a per-robot `ManipulationTaskManager` that accepts an operator-authored task DAG and an explicit profile-ordered trajectory for each subgoal.
+- [x] Added task registration, inspection, single-step execution, recovery approval and no-motion revalidation endpoints to the loopback Robot Studio gateway.
+- [x] Added a Tasks workspace in Robot Studio. Plan registration does not move the robot; each normal step and recovery action has its own explicit confirmation.
+- [x] Validates trajectory joint order, finite values, ordered timestamps, start time, maximum samples/duration, and current joint state before motion.
+- [x] Checks supported preconditions from current camera/robot state: `reachable(object_class)`, `gripper_empty`, `holding(object_class)`, `in(object,region)` and `on(object,support/table)`. Unknown predicates fail closed.
+- [x] Activates task invariants only after their matching producer effect is verified; rechecks them before every later motion and after each step. Invariant loss stales the producer and downstream DAG state.
+- [x] Geometry-based `in()` and `on()` checks use current confirmed 3D tracks, complete object footprint and conservative contact tolerances; unsupported forms and invariants without a matching producer are rejected.
+- [x] Added profile-bounded gripper open/close/width commands through LocalRobotRuntime. Requires adapter gripper capability and a profile gripper specification; force commands remain disabled without a calibrated force limit.
+- [x] Pick is sequenced as approach trajectory → explicit gripper close → fresh persisted pre-lift camera/gripper check → separate supervised lift trajectory. Pick preconditions require `reachable(object_class)` and `gripper_empty`; place requires `holding(object_class)`, an in-workspace target pose, a release command and final pose/open-gripper verification.
+- [x] Outcome verification binds detector class/object identity, fresh persisted observation, minimum 0.90 track confidence, 0.50 s observation age, lifted/target-pose predicate and required gripper telemetry. Previously verified downstream task steps are invalidated when a carried upstream effect becomes uncertain.
+- [x] Requires a writable per-robot JSONL execution ledger before manipulation; appends and fsyncs the approval record before actuator motion, and persists trajectory, gripper, verification and diagnosis events.
+- [x] Failed effects are diagnosed, affected task graph state is marked stale, and a recovery proposal is recorded. No automatic retries or generated recovery motions are performed.
+- [x] Recovery motion requires a proposed action, a separately operator-authored trajectory, the current lease and another explicit confirmation. Revalidation uses a fresh persisted observation and no motion.
+- [x] Added a stop-generation cancellation token, serialized runtime execution lock and per-segment lease revalidation. Software stop remains out-of-band; Connect and lease acquisition are blocked during adapter teardown.
+- [x] Exposed post-step task invariant failures at the top level of each step outcome and task failure record, in addition to the camera verification detail.
+- [x] Updated Robot Studio's Tasks workspace to render broken invariants and clearly explain that dependent steps are stale pending reobservation/revalidation.
+- [x] Added simulation/API tests for successful pick plus gripper close, failed effect/no auto-retry, stale and low-confidence observations, class mismatch, release-state verification, explicit confirmation, lease requirement, missing ledger, missing gripper capability, concurrent jog/task stop, occluded pre-lift target, invariant geometry/producer binding and later-step invariant breakage.
+- [x] Added a task plan submission body cap of 1 MiB; other gateway mutations retain their 64 KiB cap.
+- [x] Updated [Robot Studio operations/safety guide](apps/robot-studio/README.md) with ledger bootstrap and M5 boundaries.
+- [x] Full CI passed on current M5 code head `59fb0d9d26ad4d6dd01c8e3b839d8971c513b9da`, workflow `51940217448`: engine + RecoverGraph pytest, dashboard build, native protocol + PlatformIO ESP32 firmware build, engine/dashboard container images, and GHCR Compose validation.
+- [ ] Physical arm, gripper, camera, ESP32 and emergency-stop validation — not performed.
+
+### M5 persistence and hardware boundary
+
+- Task definitions and task step state are currently held in local gateway process memory and are lost on restart. The append-only execution ledger is durable, but there is no automatic task resume/replay database yet.
+- The task runner executes supplied trajectories; it does not generate IK, grasp poses, collision-free paths or autonomous plans.
+- Only `reachable(object_class)`, `gripper_empty` and `holding(object_class)` preconditions are supported. Unknown preconditions are rejected.
+- Gripper force control is disabled. Pick/place verification needs real gripper telemetry as well as the independent camera track; an adapter that only acknowledges a command without reporting gripper state cannot complete a verified grasp.
+- The supervisor remains authoritative for every supplied trajectory. Hardware execution requires measured joint feedback, approved/active calibration, fresh persisted perception and a complete commissioning record.
+- Stop is out-of-band and can interrupt between bounded trajectory segments. A stop during an active segment leaves the runtime paused/blocked; it does not automatically resume.
+- No physical manipulation or teleoperation test is claimed.
+
 ## Next phases
 
-1. Milestone 5 — end-to-end manipulation with camera outcome verification, diagnosis and recovery.
-2. Milestone 6 — second-arm/vendor adapter conformance and compatibility report.
+1. Milestone 6 — ROS 2 / vendor adapter conformance, second-arm compatibility, and validated profile import/export.
 
 ## Verification policy
 

@@ -42,6 +42,10 @@ class HardwareLedgerEntry:
     observation_id: str | None = None
     effect_verified: bool | None = None
     failure_reason: str | None = None
+    verification: dict | None = None
+    diagnosis: dict | None = None
+    recovery_decision: dict | None = None
+    stale_subgoals: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {
@@ -57,6 +61,10 @@ class HardwareLedgerEntry:
             "observation_id": self.observation_id,
             "effect_verified": self.effect_verified,
             "failure_reason": self.failure_reason,
+            "verification": self.verification,
+            "diagnosis": self.diagnosis,
+            "recovery_decision": self.recovery_decision,
+            "stale_subgoals": list(self.stale_subgoals),
         }
         return d
 
@@ -74,7 +82,11 @@ class HardwareLedgerEntry:
             adapter_status=d.get("adapter_status"),
             observation_id=d.get("observation_id"),
             effect_verified=d.get("effect_verified"),
-            failure_reason=d.get("failure_reason"))
+            failure_reason=d.get("failure_reason"),
+            verification=d.get("verification"),
+            diagnosis=d.get("diagnosis"),
+            recovery_decision=d.get("recovery_decision"),
+            stale_subgoals=list(d.get("stale_subgoals", [])))
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())

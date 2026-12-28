@@ -10,6 +10,7 @@ import base64
 import hmac
 import math
 import os
+import threading
 import time
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -62,6 +63,20 @@ class PlanarCalibrationRequest(BaseModel):
     image_width: int = Field(gt=0, le=16384)
     image_height: int = Field(gt=0, le=16384)
     table_z: float = Field(default=0.0, ge=-10.0, le=10.0)
+
+
+class TaskCreateRequest(BaseModel):
+    task_graph: dict
+    step_plans: dict[str, dict]
+
+
+class TaskStepRequest(BaseModel):
+    session_id: str = Field(min_length=32, max_length=128)
+    explicit_confirmation: bool
+
+
+class TaskRecoveryRequest(TaskStepRequest):
+    action: str = Field(min_length=1, max_length=64)
 
 
 class AppState:
@@ -139,6 +154,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             if handle.runtime.state_machine.state.value != "disconnected":
                 return handle.detail()
             try:
@@ -149,17 +166,24 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
 
     @app.post("/api/v1/robots/{robot_id}/disconnect")
     def disconnect_robot(robot_id: str, operator: str = Header(alias="X-RG-Operator-ID"),
-                               gateway_token: str = Header(alias="X-RG-Gateway-Token")):
+                         gateway_token: str = Header(alias="X-RG-Gateway-Token")):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is already in progress")
             lease = handle.active_lease()
             if lease is not None and lease.user_id != operator:
                 raise HTTPException(
                     status_code=423,
                     detail="another operator holds the control lease; ask them to release it before disconnecting",
                 )
+            handle.disconnecting = True
+            if handle.active_motion_cancel_event is not None:
+                handle.active_motion_cancel_event.set()
+            if handle.manipulation_manager is not None:
+                handle.manipulation_manager.request_stop()
             if lease is not None:
                 try:
                     if handle.runtime.state_machine.state.value not in ("faulted", "emergency_stopped"):
@@ -168,8 +192,14 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     pass
                 handle.lease_manager.release(lease)
             handle.armed_session_id = None
+        # Do not hold handle.lock while waiting for the runtime execution lock:
+        # an in-flight segment may need the lease check callback to return.
+        try:
             handle.runtime.disconnect()
-            return handle.detail()
+        finally:
+            with handle.lock:
+                handle.disconnecting = False
+        return handle.detail()
 
     @app.post("/api/v1/robots/{robot_id}/control-lease")
     def acquire_lease(robot_id: str, payload: LeaseRequest,
@@ -179,6 +209,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise HTTPException(status_code=401, detail="trusted application gateway required")
         handle = handle_for(robot_id, operator)
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
             # Reconcile expiry with the runtime's armed state before allowing
             # a new operator to become the single lease holder.
             handle.active_lease()
@@ -217,6 +249,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         lease = require_lease(handle, operator, payload.session_id)
         with handle.lock:
             lease = require_lease(handle, operator, payload.session_id)
+            if handle.active_motion_cancel_event is not None:
+                handle.active_motion_cancel_event.set()
+            if handle.manipulation_manager is not None:
+                handle.manipulation_manager.request_stop()
             try:
                 handle.runtime.stop()
             except Exception:
@@ -237,6 +273,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if payload.explicit_confirmation is not True:
             raise HTTPException(status_code=400, detail="explicit arming confirmation is required")
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a verified manipulation step is active")
             require_lease(handle, operator, payload.session_id)
             try:
                 handle.runtime.arm(operator, explicit_confirmation=True)
@@ -256,10 +296,21 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if payload.direction not in (-1, 1):
             raise HTTPException(status_code=422, detail="direction must be -1 or +1")
         runtime = handle.runtime
+        cancel_event = threading.Event()
+
+        # Validate and reserve the one active jog under the short control
+        # lock. Never hold this lock while waiting for runtime execution:
+        # a task's per-segment lease callback and the stop endpoint need it.
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a verified manipulation step is active")
             require_lease(handle, operator, payload.session_id)
             if handle.armed_session_id != payload.session_id:
                 raise HTTPException(status_code=423, detail="explicitly arm the robot before jogging")
+            if handle.active_motion_cancel_event is not None:
+                raise HTTPException(status_code=423, detail="another jog is in progress or stopping")
             try:
                 runtime._require_connected()
                 runtime._require_fresh_telemetry()
@@ -322,18 +373,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     [0.0, payload.duration_s],
                     [current, target],
                 )
-                result = runtime.execute_joint_trajectory(
-                    trajectory, operator_id=operator, scene=scene)
-                handle.last_safety_verdict = result.safety_verdict
-                return {
-                    "accepted": True,
-                    "execution_id": result.execution_id,
-                    "environment": result.environment,
-                    "joint": payload.joint,
-                    "target_rad": target[index],
-                    "duration_s": payload.duration_s,
-                    "safety_verdict": result.safety_verdict,
-                }
+                handle.active_motion_cancel_event = cancel_event
             except HTTPException:
                 raise
             except Exception as exc:
@@ -346,6 +386,49 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "checked_at": time.time(),
                 }
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        try:
+            result = runtime.execute_joint_trajectory(
+                trajectory,
+                operator_id=operator,
+                scene=scene,
+                cancel_event=cancel_event,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+            )
+            with handle.lock:
+                handle.last_safety_verdict = result.safety_verdict
+                if runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+            return {
+                "accepted": True,
+                "execution_id": result.execution_id,
+                "environment": result.environment,
+                "joint": payload.joint,
+                "target_rad": target[index],
+                "duration_s": payload.duration_s,
+                "safety_verdict": result.safety_verdict,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            with handle.lock:
+                if runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+                handle.last_safety_verdict = {
+                    "accepted": False,
+                    "reason": str(exc),
+                    "violations": [{"check": "runtime_rejection", "detail": str(exc)}],
+                    "checked_profile_version": runtime.profile.version,
+                    "checked_calibration_version": runtime.profile.calibration_version,
+                    "checked_at": time.time(),
+                }
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                if handle.active_motion_cancel_event is cancel_event:
+                    handle.active_motion_cancel_event = None
 
     @app.post("/api/v1/robots/{robot_id}/stop")
     def stop_robot(robot_id: str, payload: StopRequest,
@@ -368,12 +451,179 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "reason": "physical emergency stop is asserted",
                 }
             try:
+                if handle.active_motion_cancel_event is not None:
+                    handle.active_motion_cancel_event.set()
+                if handle.manipulation_manager is not None:
+                    handle.manipulation_manager.request_stop()
                 handle.runtime.stop()
                 handle.runtime.disarm()
             except Exception as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             handle.armed_session_id = None
         return {"stopped": True, "physical_estop": False}
+
+    @app.get("/api/v1/robots/{robot_id}/tasks")
+    def list_manipulation_tasks(
+        robot_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        return {"tasks": handle.manipulation_manager.list_tasks(operator)}
+
+    @app.post("/api/v1/robots/{robot_id}/tasks")
+    def create_manipulation_task(
+        robot_id: str,
+        payload: TaskCreateRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return handle.manipulation_manager.create_task(
+                operator, payload.task_graph, payload.step_plans)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/v1/robots/{robot_id}/tasks/{task_id}")
+    def get_manipulation_task(
+        robot_id: str,
+        task_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return handle.manipulation_manager.get_task(operator, task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/execute")
+    def execute_manipulation_step(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        payload: TaskStepRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        # Capture before the control lock so a stop racing this request
+        # invalidates it rather than being cleared by task-manager entry.
+        cancel_generation = handle.manipulation_manager.stop_generation
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="another manipulation step is active")
+            if handle.active_motion_cancel_event is not None:
+                raise HTTPException(status_code=409, detail="a manual jog is in progress or stopping")
+            require_lease(handle, operator, payload.session_id)
+            handle.task_execution_active = True
+        try:
+            return handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                handle.task_execution_active = False
+                if handle.runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/recover")
+    def execute_approved_recovery(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        payload: TaskRecoveryRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        cancel_generation = handle.manipulation_manager.stop_generation
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="another manipulation step is active")
+            require_lease(handle, operator, payload.session_id)
+            handle.task_execution_active = True
+        try:
+            return handle.manipulation_manager.execute_step(
+                operator, task_id, step_id,
+                explicit_confirmation=payload.explicit_confirmation,
+                recovery_action=payload.action,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+                cancel_generation=cancel_generation,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except HTTPException:
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                handle.task_execution_active = False
+                if handle.runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
+
+    @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/revalidate")
+    def revalidate_manipulation_step(
+        robot_id: str,
+        task_id: str,
+        step_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a manipulation step is active")
+        try:
+            return handle.manipulation_manager.revalidate_step(
+                operator, task_id, step_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/robots/{robot_id}/camera")
     def camera_snapshot(robot_id: str,
