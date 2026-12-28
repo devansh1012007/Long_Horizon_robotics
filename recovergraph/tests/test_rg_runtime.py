@@ -124,8 +124,10 @@ def scene_collision_kinematics() -> Kinematics:
         1,
     )
     source = source.replace(
-        '<collision><origin xyz="-0.3 0 0"/>',
-        '<collision>',
+        '<link name="link2">\n'
+        '    <collision><origin xyz="-0.3 0 0"/>',
+        '<link name="link2">\n'
+        '    <collision>',
         1,
     )
     return Kinematics(build_chain(parse_urdf(source), "base", "tool"))
