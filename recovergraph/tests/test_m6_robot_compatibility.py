@@ -291,6 +291,26 @@ class TestCapabilityManifestValidation:
         with pytest.raises(FrozenInstanceError):
             capabilities.emergency_stop_input = False
 
+    @pytest.mark.parametrize("value", [False, True, "0.04", "false"])
+    def test_task_plan_gripper_width_parser_rejects_non_numeric_json_values(self, value):
+        from rg_runtime.orchestration.manipulation import (
+            ManipulationTaskError,
+            _profile_gripper_width,
+        )
+
+        with pytest.raises(ManipulationTaskError, match="numeric width"):
+            _profile_gripper_width(
+                value,
+                load_profile().gripper,
+                label="test gripper width",
+            )
+
+    def test_task_plan_gripper_width_parser_accepts_profile_bounded_number(self):
+        from rg_runtime.orchestration.manipulation import _profile_gripper_width
+
+        spec = load_profile().gripper
+        assert _profile_gripper_width(0.04, spec, label="test width") == pytest.approx(0.04)
+
     def test_capability_manifest_valid_round_trip_preserves_false_values(self):
         original = RobotCapabilities(
             device_id="controller",
@@ -392,6 +412,20 @@ class TestRos2ControlAdapter:
 
             with pytest.raises(CommandRejectedError, match="non-negative"):
                 adapter.execute_joint_trajectory(trajectory)
+            assert transport.action_calls == []
+        finally:
+            adapter.disconnect()
+
+    def test_ros2_gripper_rejects_boolean_and_string_widths(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            with pytest.raises(CommandRejectedError, match="numeric value"):
+                adapter.command_gripper(GripperCommand(width=False))
+            with pytest.raises(CommandRejectedError, match="numeric value"):
+                adapter.command_gripper(GripperCommand(width="0.04"))
             assert transport.action_calls == []
         finally:
             adapter.disconnect()
@@ -671,6 +705,20 @@ class TestVendorSdkAdapter:
                 runtime._require_fresh_telemetry()
         finally:
             runtime.disconnect()
+
+    def test_vendor_gripper_rejects_boolean_and_string_widths_before_driver_call(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        try:
+            with pytest.raises(CommandRejectedError, match="numeric value"):
+                adapter.command_gripper(GripperCommand(width=False))
+            with pytest.raises(CommandRejectedError, match="numeric value"):
+                adapter.command_gripper(GripperCommand(width="0.04"))
+            assert driver.gripper_commands == []
+        finally:
+            adapter.disconnect()
 
     def test_vendor_connect_failure_stops_and_disconnects_partial_session(self):
         profile = vendor_profile()
