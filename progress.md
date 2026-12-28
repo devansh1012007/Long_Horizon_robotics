@@ -169,6 +169,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added tests for stale and future e-stop samples, and for distinguishing a fresh asserted e-stop from monitor loss.
 - [x] Fixed telemetry age semantics so future timestamps remain negative instead of being clamped to zero; local robot execution and the shared telemetry buffer now reject future-dated samples as invalid/stale.
 - [x] Added tests for future-dated vendor telemetry and telemetry-buffer timestamps, ensuring clock skew cannot masquerade as fresh feedback.
+- [x] Ported the M5 invariant-evidence fix into this branch: task step outcomes and task failure snapshots now include top-level invariant violations, and Robot Studio displays broken invariants with stale-step guidance.
+- [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
 - [x] Fixed vendor adapter identity across the runtime boundary: namespaced provider identifiers (`vendor:<provider>`) are accepted for profiles configured as `vendor_sdk`, while lookalike unscoped prefixes are rejected by the adapter and compatibility report.
 - [x] Added a LocalRobotRuntime integration test proving a vendor adapter with a namespaced provider identity can complete the runtime handshake and retain its provider identifier in diagnostics.
 - [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
