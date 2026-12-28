@@ -174,7 +174,7 @@ def build_compatibility_report(
         adapter_matches = (
             capabilities.adapter == expected_adapter
             if expected_adapter != "vendor_sdk"
-            else capabilities.adapter == "vendor_sdk" or capabilities.adapter.startswith("vendor")
+            else capabilities.adapter == "vendor_sdk" or capabilities.adapter.startswith("vendor:")
         )
         if not adapter_matches:
             add(
@@ -220,7 +220,7 @@ def build_compatibility_report(
             )
         if profile.robot.adapter == "vendor_sdk" and not (
             capabilities.adapter == "vendor_sdk"
-            or capabilities.adapter.startswith("vendor")
+            or capabilities.adapter.startswith("vendor:")
         ):
             add(
                 "adapter_key_mismatch",
