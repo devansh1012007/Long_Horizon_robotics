@@ -56,7 +56,7 @@ class CommandRejectedError(AdapterError):
     """The device acknowledged but rejected the command (§6.3)."""
 
 
-@dataclass
+@dataclass(frozen=True)
 class RobotCapabilities:
     """Capability manifest (§4.2), mirrored on the wire by the ESP32 hello
     message. Every field must reflect what the connected hardware and
