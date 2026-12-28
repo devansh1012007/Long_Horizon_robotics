@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import time
 import threading
 import uuid
@@ -29,6 +28,7 @@ from rg_runtime.execution.ledger import (
     ExecutionLedger,
     HardwareLedgerEntry,
     LedgerStage,
+    append_jsonl,
 )
 from rg_runtime.execution.state_machine import (
     ExecutionState,
@@ -611,12 +611,7 @@ class LocalRobotRuntime:
     def _persist_ledger_slice(self, start_index: int) -> None:
         if self.ledger_path is None:
             return
-        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.ledger_path.open("a", encoding="utf-8") as handle:
-            for entry in self.ledger.entries[start_index:]:
-                handle.write(entry.to_json() + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        append_jsonl(self.ledger_path, self.ledger.entries[start_index:])
 
     def persist_ledger_entries(self, start_index: int) -> None:
         """Serialize and persist ledger entries appended from start_index onward."""
