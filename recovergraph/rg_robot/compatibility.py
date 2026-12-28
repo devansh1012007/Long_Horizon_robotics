@@ -79,12 +79,17 @@ def build_compatibility_report(
         profile_valid = False
         add("profile_invalid", str(exc))
 
+    adapter_key = (
+        profile.robot.adapter
+        if isinstance(profile.robot.adapter, str)
+        else ""
+    )
     allowed_environments = {
         "kinematic_sim": {"kinematic_simulation"},
         "esp32_servo": {"hardware", "esp32_protocol_simulation"},
         "ros2": {"hardware"},
         "vendor_sdk": {"hardware"},
-    }.get(profile.robot.adapter, {"hardware"})
+    }.get(adapter_key, {"hardware"})
     if (
         not isinstance(environment, str)
         or environment not in allowed_environments
