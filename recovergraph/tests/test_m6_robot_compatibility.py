@@ -825,6 +825,34 @@ class TestRos2TransportStopRace:
         assert "stopped while awaiting goal acceptance" in result["value"][1]
 
 
+    def test_ros2_stop_requires_controller_confirmed_goal_cancellation(self):
+        from rg_robot.adapters.ros2.rclpy_transport import (
+            RclpyRos2Transport,
+            Ros2UnavailableError,
+        )
+
+        class ResolvedFuture:
+            def __init__(self, value):
+                self.value = value
+
+            def add_done_callback(self, callback):
+                callback(self)
+
+            def result(self):
+                return self.value
+
+        class GoalHandle:
+            def cancel_goal_async(self):
+                # The action server replied, but did not list the goal as
+                # cancelled. A completed service response is not proof of stop.
+                return ResolvedFuture(SimpleNamespace(goals_canceling=[]))
+
+        transport = RclpyRos2Transport()
+        transport._active_goals["/arm/follow_joint_trajectory"] = GoalHandle()
+
+        with pytest.raises(Ros2UnavailableError, match="did not confirm trajectory cancellation"):
+            transport.cancel("/arm/follow_joint_trajectory")
+
 class TestVendorSdkAdapter:
     def test_vendor_driver_is_normalized_to_profile_joint_order(self):
         profile = vendor_profile()
