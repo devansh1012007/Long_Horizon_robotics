@@ -48,6 +48,62 @@ THREE_LINK_URDF = """
 </robot>
 """
 
+SWEEP_COLLISION_URDF = """
+<robot name="swept-collision-test">
+  <link name="base">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="link1">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="link2">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="tool">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <joint name="j1" type="revolute">
+    <parent link="base"/><child link="link1"/>
+    <origin xyz="0.3 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2" upper="2" effort="1" velocity="10"/>
+  </joint>
+  <joint name="j2" type="revolute">
+    <parent link="link1"/><child link="link2"/>
+    <origin xyz="-0.3 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2" upper="2" effort="1" velocity="10"/>
+  </joint>
+  <joint name="tool_fixed" type="fixed">
+    <parent link="link2"/><child link="tool"/>
+  </joint>
+</robot>
+"""
+
+
+
+
+def sweep_collision_profile() -> RobotProfile:
+    return RobotProfile.from_dict({
+        "robot": {"id": "swept-collision-arm", "name": "Swept collision arm",
+                  "adapter": "kinematic_sim"},
+        "kinematics": {"model_type": "none", "joint_order": ["j1", "j2"]},
+        "actuators": [
+            {"joint": "j1", "min_position": -2.0, "max_position": 2.0,
+             "max_velocity": 10.0},
+            {"joint": "j2", "min_position": -2.0, "max_position": 2.0,
+             "max_velocity": 10.0},
+        ],
+        "workspace": {"min": [-0.6, -0.6, -0.1],
+                      "max": [0.6, 0.6, 0.6]},
+        "safety": {"require_calibration": False, "require_camera": False,
+                   "max_joint_velocity": 10.0},
+    })
+
+
+def sweep_collision_kinematics() -> Kinematics:
+    return Kinematics(build_chain(
+        parse_urdf(SWEEP_COLLISION_URDF), "base", "tool"
+    ))
+
 
 def arm_profile() -> RobotProfile:
     return RobotProfile.from_dict({
@@ -227,6 +283,30 @@ class TestArticulatedSafetySupervisor:
         assert not verdict.accepted
         assert verdict.reason == "self_collision_geometry_incomplete"
         assert "tool" in verdict.violations[0]["detail"]
+
+    def test_mid_trajectory_self_collision_is_detected(self):
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 1.0],
+            [[-np.pi / 2.0, 0.0], [np.pi / 2.0, 0.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            sweep_collision_profile(),
+            kinematics=sweep_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        verdict = supervisor.review_trajectory(trajectory, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision"
+        collision = next(
+            item for item in verdict.violations
+            if item["check"] == "self_collision"
+        )
+        assert {collision["link_a"], collision["link_b"]} == {
+            "base", "link2"
+        }
+        assert collision["sample_t"] == pytest.approx(0.5, abs=0.02)
 
     def test_mesh_collision_model_fails_closed(self):
         traj = plan_move(ZERO, ZERO)
