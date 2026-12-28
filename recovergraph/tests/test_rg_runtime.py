@@ -7,6 +7,7 @@ from rg_core import BeliefState, GripperState, RobotTelemetry
 from rg_motion.planner import MotionPlanner
 from rg_robot.interfaces.robot_adapter import RobotState, TelemetrySample
 from rg_robot.kinematics.kinematics import Kinematics
+from rg_robot.kinematics.collision import inspect_self_collision
 from rg_robot.kinematics.urdf import build_chain, parse_urdf
 from rg_robot.profiles.robot_profile import RobotProfile
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
@@ -62,7 +63,8 @@ SWEEP_COLLISION_URDF = """
       <geometry><sphere radius="0.04"/></geometry></collision>
   </link>
   <link name="tool">
-    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+    <collision><origin xyz="0.3 0 0"/>
+      <geometry><sphere radius="0.04"/></geometry></collision>
   </link>
   <joint name="j1" type="revolute">
     <parent link="base"/><child link="link1"/>
@@ -298,6 +300,16 @@ class TestArticulatedSafetySupervisor:
             clearance_margin_m=0.0,
             table_z=-0.1,
         )
+        kinematics = sweep_collision_kinematics()
+        start = inspect_self_collision(
+            kinematics, trajectory.positions[0], margin_m=0.0
+        )
+        end = inspect_self_collision(
+            kinematics, trajectory.positions[-1], margin_m=0.0
+        )
+        assert start.model_complete and not start.collisions
+        assert end.model_complete and not end.collisions
+
         verdict = supervisor.review_trajectory(trajectory, now=10.0)
         assert not verdict.accepted
         assert verdict.reason == "self_collision"
