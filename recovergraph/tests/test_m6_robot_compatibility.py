@@ -268,6 +268,52 @@ class TestRos2ControlAdapter:
             adapter.move_to_joint_positions(out_of_range, 0.5)
         adapter.disconnect()
 
+    def test_trajectory_rejects_mismatched_time_and_position_arrays(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            class MalformedTrajectory:
+                pass
+
+            trajectory = MalformedTrajectory()
+            trajectory.joint_names = list(profile.joint_order)
+            trajectory.times = [0.0, 0.5, 1.0]
+            trajectory.positions = [
+                [0.0] * len(profile.joint_order),
+                [0.1] * len(profile.joint_order),
+            ]
+
+            with pytest.raises(CommandRejectedError, match="same number"):
+                adapter.execute_joint_trajectory(trajectory)
+            assert transport.action_calls == []
+        finally:
+            adapter.disconnect()
+
+    def test_trajectory_rejects_negative_time_from_start(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            class NegativeStartTrajectory:
+                pass
+
+            trajectory = NegativeStartTrajectory()
+            trajectory.joint_names = list(profile.joint_order)
+            trajectory.times = [-0.1, 1.0]
+            trajectory.positions = [
+                [0.0] * len(profile.joint_order),
+                [0.1] * len(profile.joint_order),
+            ]
+
+            with pytest.raises(CommandRejectedError, match="non-negative"):
+                adapter.execute_joint_trajectory(trajectory)
+            assert transport.action_calls == []
+        finally:
+            adapter.disconnect()
+
     def test_incomplete_joint_feedback_blocks_connect(self):
         profile = load_profile(ROS2_PROFILE)
         adapter = Ros2Adapter(
