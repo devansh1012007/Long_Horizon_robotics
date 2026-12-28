@@ -181,10 +181,15 @@ class VendorSdkAdapter(RobotAdapter):
                 _finite_real(
                     reading.velocity, f"vendor joint velocity {reading.name!r}"
                 )
+        joint_faults = [reading.name for reading in ordered if reading.fault]
+        fault_active = state.fault_active or bool(joint_faults)
+        fault_reason = state.fault_reason
+        if joint_faults and not fault_reason:
+            fault_reason = "vendor joint fault active: " + ", ".join(joint_faults)
         return RobotState(
             connected=True,
-            fault_active=state.fault_active,
-            fault_reason=state.fault_reason,
+            fault_active=fault_active,
+            fault_reason=fault_reason,
             emergency_stop=state.emergency_stop,
             joints=ordered,
             gripper=gripper,
