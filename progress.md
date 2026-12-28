@@ -245,6 +245,7 @@ physical commissioning or automatic motion replay.
 - [x] Preserve old JSONL as readable legacy data while reporting it as legacy_unsealed; anchor any new sealed suffix to the exact legacy prefix bytes.
 - [x] Use a rolling digest across every raw legacy row so sealing a suffix commits to the entire multi-row legacy prefix, not only its final row.
 - [x] Keep M7 draft-v1 logs readable while writing v2 integrity records with full-prefix anchoring.
+- [x] Preserve compatibility with both unmerged M7 v1 draft layouts (last-row-only and rolling-prefix anchors).
 - [x] Verify and load the same byte snapshot to avoid a file-change gap between integrity validation and event parsing.
 - [x] Refuse appends to malformed, truncated or hash-invalid ledgers. Fsync appended records before returning.
 - [x] Validate the JSONL schema, reject duplicate JSON keys and non-finite JSON constants, and detect payload edits, row deletion/reordering and trailing truncation.

@@ -218,9 +218,9 @@ not re-run trajectories or connect to hardware. Exit code 0 means the file is
 sealed and verified (or empty), 2 means readable legacy rows are present but
 are not cryptographically sealed, and 1 means the file is invalid or cannot be
 read. Existing legacy JSONL remains readable. New writes use integrity version 2,
-whose rolling digest commits to the entire raw legacy prefix; version 1 logs
-from the earlier M7 draft remain readable with their original anchor rule.
-Legacy data is still explicitly reported as unsealed.
+whose rolling digest commits to the entire raw legacy prefix. The verifier
+also reads both version-1 draft layouts that appeared on the unmerged M7
+branch. Legacy data is still explicitly reported as unsealed.
 
 The hash chain detects modified rows, deletion or reordering within a sealed
 chain, and partial final-line truncation. Without an independently stored

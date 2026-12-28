@@ -34,11 +34,12 @@ anchor of the exact legacy line bytes. This protects the sealed suffix against
 subsequent edits to that prefix, but cannot retroactively prove that historical
 rows were authentic before the anchor was written.
 
-Version 1 logs retain their original last-legacy-line anchor semantics;
-version 2 uses a rolling digest of every raw legacy row so the complete
-legacy prefix is committed. New appends always use version 2. Legacy rows
-after a sealed row, partial integrity metadata and unsupported integrity
-versions are rejected.
+Version 1 draft logs are accepted in both forms that appeared on the
+unmerged M7 branch: a last-legacy-line anchor and a rolling v1 prefix digest.
+Version 2 uses a rolling digest of every raw legacy row so the complete legacy
+prefix is committed. New appends always use version 2. Legacy rows after a
+sealed row, partial integrity metadata and unsupported integrity versions
+are rejected.
 
 ## Commands
 

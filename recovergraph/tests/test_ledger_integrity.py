@@ -323,3 +323,46 @@ def test_original_m7_v1_mixed_legacy_ledger_remains_readable(tmp_path):
         "legacy-v1",
         "sealed-v1",
     ]
+
+
+
+def test_original_m7_v1_rolling_prefix_draft_remains_readable(tmp_path):
+    path = tmp_path / "m7-v1-rolling.jsonl"
+    legacy_rows = [
+        make_entry("legacy-first").to_json().encode("utf-8") + b"\n",
+        make_entry("legacy-second").to_json().encode("utf-8") + b"\n",
+    ]
+    previous_hash = "0" * 64
+    for raw_line in legacy_rows:
+        previous_hash = hashlib.sha256(
+            b"recovergraph-legacy-jsonl-v1:"
+            + bytes.fromhex(previous_hash)
+            + raw_line
+        ).hexdigest()
+
+    payload = make_entry("sealed-v1-rolling").to_dict()
+    payload.update({
+        "integrity_version": 1,
+        "integrity_sequence": 3,
+        "previous_hash": previous_hash,
+    })
+    entry_hash = hashlib.sha256(json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+    sealed_row = json.dumps(
+        {**payload, "entry_hash": entry_hash},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8") + b"\n"
+    path.write_bytes(b"".join(legacy_rows) + sealed_row)
+
+    report = verify_jsonl(path)
+    assert report.status == "legacy_unsealed"
+    assert report.legacy_entries == 2
+    assert report.sealed_entries == 1

@@ -367,10 +367,11 @@ def _verify_data(
                 line_number=line_number,
                 error="integrity sequence does not match physical ledger row",
             )
-        expected_previous = previous_hash
+        expected_previous_candidates = [previous_hash]
         if sealed_entries == 0 and legacy_entries and version == 1:
-            # M7 draft v1 sealed only the final legacy line. Continue to read
-            # those files, while v2 commits to the rolling digest of all rows.
+            # Two unmerged M7 draft-v1 heads existed: one anchored only its
+            # final legacy row; the next used a rolling v1 prefix digest.
+            # Accept both layouts so no draft-v1 log becomes unreadable.
             if last_legacy_raw is None:
                 return _invalid_report(
                     line_count=line_number - 1,
@@ -380,10 +381,15 @@ def _verify_data(
                     line_number=line_number,
                     error="legacy prefix is missing its final raw row",
                 )
-            expected_previous = _legacy_anchor_v1(last_legacy_raw)
-        if not isinstance(claimed_previous, str) or not hmac.compare_digest(
-            claimed_previous, expected_previous
-        ):
+            expected_previous_candidates.append(_legacy_anchor_v1(last_legacy_raw))
+        previous_matches = (
+            isinstance(claimed_previous, str)
+            and any(
+                hmac.compare_digest(claimed_previous, candidate)
+                for candidate in expected_previous_candidates
+            )
+        )
+        if not previous_matches:
             return _invalid_report(
                 line_count=line_number - 1,
                 sealed_entries=sealed_entries,
