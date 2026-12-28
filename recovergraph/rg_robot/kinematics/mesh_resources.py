@@ -8,6 +8,8 @@ vertex after URDF scale is applied.
 from __future__ import annotations
 
 import math
+import os
+import stat
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,7 +73,7 @@ class MeshResourceResolver:
             return None
         try:
             path = Path(value).expanduser().resolve(strict=True)
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
             raise MeshResourceError(f"{label} cannot be resolved: {value!r}") from exc
         if not path.is_dir():
             raise MeshResourceError(f"{label} is not a directory: {path}")
@@ -176,10 +178,23 @@ class MeshResourceResolver:
     ) -> MeshBounds:
         """Load a local mesh and compute an enclosing sphere after URDF scale."""
         path = self.resolve(filename)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            data = path.read_bytes()
+            descriptor = os.open(path, flags)
         except OSError as exc:
-            raise MeshResourceError(f"cannot read mesh resource {filename!r}") from exc
+            raise MeshResourceError(f"cannot safely open mesh resource {filename!r}") from exc
+        try:
+            metadata = os.fstat(descriptor)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise MeshResourceError("mesh resource must be a regular file")
+            if metadata.st_size <= 0 or metadata.st_size > self.max_file_bytes:
+                raise MeshResourceError("mesh file grew beyond the configured size limit")
+            with os.fdopen(descriptor, "rb") as stream:
+                descriptor = -1
+                data = stream.read(self.max_file_bytes + 1)
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
         if len(data) > self.max_file_bytes:
             raise MeshResourceError("mesh file grew beyond the configured size limit")
 
@@ -291,9 +306,30 @@ class MeshResourceResolver:
             raise MeshResourceError("STL is neither valid binary STL nor ASCII STL") from exc
 
         vertices = []
+        facet_open = False
+        outer_loop_seen = False
+        end_loop_seen = False
+        facet_vertices = 0
+        facet_count = 0
         for line_number, raw_line in enumerate(source.splitlines(), start=1):
-            fields = raw_line.strip().split()
-            if fields and fields[0].lower() == "vertex":
+            fields = raw_line.strip().lower().split()
+            if not fields:
+                continue
+            token = fields[0]
+            if token == "facet":
+                if facet_open or len(fields) != 5 or fields[1] != "normal":
+                    raise MeshResourceError(f"ASCII STL facet on line {line_number} is malformed")
+                facet_open = True
+                outer_loop_seen = False
+                end_loop_seen = False
+                facet_vertices = 0
+            elif token == "outer":
+                if not facet_open or fields != ["outer", "loop"] or outer_loop_seen:
+                    raise MeshResourceError(f"ASCII STL outer loop on line {line_number} is malformed")
+                outer_loop_seen = True
+            elif token == "vertex":
+                if not facet_open or not outer_loop_seen or end_loop_seen or facet_vertices >= 3:
+                    raise MeshResourceError(f"ASCII STL vertex on line {line_number} is out of place")
                 if len(fields) != 4:
                     raise MeshResourceError(f"ASCII STL vertex on line {line_number} is malformed")
                 try:
@@ -305,11 +341,25 @@ class MeshResourceResolver:
                 if not all(math.isfinite(value) for value in point):
                     raise MeshResourceError("ASCII STL contains non-finite coordinates")
                 vertices.append(point)
+                facet_vertices += 1
                 if len(vertices) > self.max_vertices:
                     raise MeshResourceError("mesh vertex count exceeds the configured limit")
+            elif token == "endloop":
+                if not facet_open or not outer_loop_seen or facet_vertices != 3:
+                    raise MeshResourceError(f"ASCII STL endloop on line {line_number} is malformed")
+                end_loop_seen = True
+            elif token == "endfacet":
+                if not facet_open or not end_loop_seen or facet_vertices != 3:
+                    raise MeshResourceError(f"ASCII STL endfacet on line {line_number} is malformed")
+                facet_open = False
+                facet_count += 1
+                if facet_count > self.max_faces:
+                    raise MeshResourceError("mesh face count exceeds the configured limit")
+            elif token in {"solid", "endsolid"}:
+                continue
+            else:
+                raise MeshResourceError(f"unsupported ASCII STL record on line {line_number}")
 
-        if len(vertices) < 3 or len(vertices) % 3 != 0:
-            raise MeshResourceError("ASCII STL must contain complete triangle vertex triplets")
-        if len(vertices) // 3 > self.max_faces:
-            raise MeshResourceError("mesh face count exceeds the configured limit")
+        if facet_open or facet_count < 1:
+            raise MeshResourceError("ASCII STL must contain complete facets")
         return vertices
