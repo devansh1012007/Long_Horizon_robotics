@@ -381,4 +381,8 @@ def test_positions_match_profile_guard():
         positions_match_profile({"a": 1.0}, ["a", "b"])
     with pytest.raises(ValueError):
         positions_match_profile({"a": float("inf"), "b": 0.0}, ["a", "b"])
+    with pytest.raises(ValueError, match="real numeric value"):
+        positions_match_profile({"a": True, "b": 0.0}, ["a", "b"])
+    with pytest.raises(ValueError, match="real numeric value"):
+        positions_match_profile({"a": "0.1", "b": 0.0}, ["a", "b"])
     positions_match_profile({"a": 0.1, "b": -0.2}, ["a", "b"])   # no raise
