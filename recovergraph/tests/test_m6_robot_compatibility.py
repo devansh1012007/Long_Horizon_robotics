@@ -581,6 +581,58 @@ class TestVendorSdkAdapter:
 
         assert driver.connected is False
 
+    @pytest.mark.parametrize(
+        ("gripper", "message"),
+        [
+            (None, "no GripperReading"),
+            (
+                GripperReading(state="open", measured_width=float("nan")),
+                "measured_width must be finite",
+            ),
+            (
+                GripperReading(state="open", measured_width=0.09),
+                "outside profile width limits",
+            ),
+            (
+                GripperReading(state="open", commanded_width=-0.01),
+                "outside profile width limits",
+            ),
+            (
+                GripperReading(state="holding", measured_force=float("inf")),
+                "measured_force must be finite",
+            ),
+            (
+                GripperReading(state="holding", measured_force=-0.1),
+                "measured_force must be finite",
+            ),
+        ],
+    )
+    def test_vendor_gripper_capability_rejects_invalid_gripper_telemetry(
+        self, gripper, message
+    ):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        driver.get_robot_state = lambda: RobotState(
+            connected=True,
+            joints=[
+                JointReading(
+                    name=name,
+                    commanded=0.0,
+                    measured=0.0,
+                    velocity=0.0,
+                )
+                for name in reversed(profile.joint_order)
+            ],
+            gripper=gripper,
+            timestamp=time.time(),
+        )
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(AdapterError, match=message):
+            adapter.connect(profile)
+
+        assert driver.connected is False
+
     def test_vendor_capability_cannot_claim_feedback_without_measurements(self):
         profile = vendor_profile()
         adapter = VendorSdkAdapter(FakeVendorDriver(feedback=True))
