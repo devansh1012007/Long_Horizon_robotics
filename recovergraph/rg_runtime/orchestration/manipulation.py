@@ -401,10 +401,15 @@ class ManipulationTaskManager:
             extra = sorted(set(plans_data) - set(graph.subgoals))
             raise ManipulationTaskError(
                 f"step_plans must cover each graph subgoal exactly; missing={missing}, extra={extra}")
-        plans = {
-            sid: self._step_plan(graph.subgoal(sid), plans_data[sid])
-            for sid in graph.topo_order()
-        }
+        try:
+            plans = {
+                sid: self._step_plan(graph.subgoal(sid), plans_data[sid])
+                for sid in graph.topo_order()
+            }
+        except ManipulationTaskError:
+            raise
+        except Exception as exc:
+            raise ManipulationTaskError(f"invalid step plan: {exc}") from exc
         task_id = f"task-{uuid.uuid4().hex}"
         run = TaskRun(
             task_id=task_id,
