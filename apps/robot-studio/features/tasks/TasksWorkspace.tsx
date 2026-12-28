@@ -88,6 +88,11 @@ function examplePlan(robot: RobotDetail): string {
           positions: [start, target],
         },
         gripper_command: { open: false },
+        post_gripper_trajectory: {
+          joint_names: names,
+          times: [0.0, 1.0],
+          positions: [target, target.map((value, index) => value + (index === 0 ? 0.02 : 0))],
+        },
         expected_effect: {
           object_id: "red-0",
           predicate: "object_lifted",
@@ -351,7 +356,7 @@ export function TasksWorkspace({
             <span className="rounded-full border border-slate-700 px-2 py-1 text-[9px] font-mono uppercase text-slate-500">Plan only</span>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-400">
-            Submit a DAG with one operator-authored joint-space trajectory and expected camera effect per step. Creating a task does not arm the robot or start motion.
+            Submit a DAG with an operator-authored approach trajectory, explicit gripper action, optional post-gripper lift trajectory, and expected camera effect per step. Creating a task does not arm the robot or start motion.
           </p>
           <textarea
             value={draft}
