@@ -111,9 +111,12 @@ class VendorSdkAdapter(RobotAdapter):
         _profile, capabilities = self._require_connected()
         return capabilities
 
-    def get_robot_state(self) -> RobotState:
-        profile, capabilities = self._require_connected()
-        state = self._driver.get_robot_state()
+    def _validate_state(
+        self,
+        state: RobotState,
+        profile: RobotProfile,
+        capabilities: RobotCapabilities,
+    ) -> RobotState:
         if not isinstance(state, RobotState) or type(state.connected) is not bool or not state.connected:
             raise AdapterError("vendor driver did not report a connected RobotState")
         if type(state.fault_active) is not bool or type(state.emergency_stop) is not bool:
@@ -123,8 +126,12 @@ class VendorSdkAdapter(RobotAdapter):
         state_timestamp = _finite_real(state.timestamp, "vendor RobotState timestamp")
         if state_timestamp <= 0:
             raise AdapterError("vendor RobotState timestamp must be positive")
+        if not isinstance(state.joints, (list, tuple)):
+            raise AdapterError("vendor RobotState joints must be a list")
         by_name: dict[str, JointReading] = {}
         for reading in state.joints:
+            if not isinstance(reading, JointReading) or not isinstance(reading.name, str):
+                raise AdapterError("vendor joint telemetry must contain named JointReading values")
             if reading.name in by_name:
                 raise AdapterError(f"vendor driver reported duplicate joint {reading.name!r}")
             by_name[reading.name] = reading
@@ -169,20 +176,36 @@ class VendorSdkAdapter(RobotAdapter):
                     raise AdapterError(
                         f"vendor declares joint feedback but {reading.name!r} has no measurement"
                     )
-                _finite_real(
+                measured = _finite_real(
                     reading.measured, f"vendor measured joint {reading.name!r}"
                 )
+                actuator = profile.actuator(reading.name)
+                if actuator is not None and not actuator.contains(measured):
+                    raise AdapterError(
+                        f"vendor measured joint {reading.name!r} is outside profile limits"
+                    )
             elif reading.measured is not None:
                 raise AdapterError(
                     f"vendor exposed measured {reading.name!r} without declaring joint_feedback")
             if reading.commanded is not None:
-                _finite_real(
+                commanded = _finite_real(
                     reading.commanded, f"vendor commanded joint {reading.name!r}"
                 )
+                actuator = profile.actuator(reading.name)
+                if actuator is not None and not actuator.contains(commanded):
+                    raise AdapterError(
+                        f"vendor commanded joint {reading.name!r} is outside profile limits"
+                    )
             if reading.velocity is not None:
-                _finite_real(
+                velocity = _finite_real(
                     reading.velocity, f"vendor joint velocity {reading.name!r}"
                 )
+                actuator = profile.actuator(reading.name)
+                if actuator is not None and actuator.max_velocity is not None:
+                    if abs(velocity) > actuator.max_velocity + 1e-9:
+                        raise AdapterError(
+                            f"vendor joint velocity for {reading.name!r} exceeds profile limits"
+                        )
         joint_faults = [reading.name for reading in ordered if reading.fault]
         fault_active = state.fault_active or bool(joint_faults)
         fault_reason = state.fault_reason
@@ -196,6 +219,12 @@ class VendorSdkAdapter(RobotAdapter):
             joints=ordered,
             gripper=gripper,
             timestamp=state_timestamp,
+        )
+
+    def get_robot_state(self) -> RobotState:
+        profile, capabilities = self._require_connected()
+        return self._validate_state(
+            self._driver.get_robot_state(), profile, capabilities
         )
 
     def move_to_joint_positions(self, positions: dict, duration_s: float) -> CommandAck:
@@ -257,8 +286,26 @@ class VendorSdkAdapter(RobotAdapter):
         self._driver.stop(mode)
 
     def get_telemetry(self) -> TelemetrySample | None:
-        self._require_connected()
+        profile, capabilities = self._require_connected()
         sample = self._driver.get_telemetry()
-        if sample is not None and not isinstance(sample, TelemetrySample):
+        if sample is None:
+            return None
+        if not isinstance(sample, TelemetrySample):
             raise AdapterError("vendor telemetry must be a TelemetrySample or None")
-        return sample
+        if (
+            sample.sequence is not None
+            and (
+                isinstance(sample.sequence, bool)
+                or not isinstance(sample.sequence, int)
+                or sample.sequence < 0
+            )
+        ):
+            raise AdapterError("vendor telemetry sequence must be a non-negative integer")
+        if not isinstance(sample.extras, dict):
+            raise AdapterError("vendor telemetry extras must be an object")
+        state = self._validate_state(sample.state, profile, capabilities)
+        return TelemetrySample(
+            state=state,
+            sequence=sample.sequence,
+            extras=dict(sample.extras),
+        )
