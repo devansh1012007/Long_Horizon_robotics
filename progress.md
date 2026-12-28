@@ -169,8 +169,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added tests for stale and future e-stop samples, and for distinguishing a fresh asserted e-stop from monitor loss.
 - [x] Fixed telemetry age semantics so future timestamps remain negative instead of being clamped to zero; local robot execution and the shared telemetry buffer now reject future-dated samples as invalid/stale.
 - [x] Added tests for future-dated vendor telemetry and telemetry-buffer timestamps, ensuring clock skew cannot masquerade as fresh feedback.
-- [x] Hardened the vendor adapter's gripper telemetry boundary: a declared gripper capability must include a GripperReading, widths must be finite and within the configured profile range, and measured force must be finite and non-negative.
-- [x] Added vendor adapter tests for missing gripper state, NaN/out-of-range commanded or measured width, and invalid force readings.
+- [x] Hardened the vendor adapter's gripper telemetry boundary: command capability may exist without feedback (reported as `None`, never fabricated); any supplied GripperReading is type-checked, widths must be finite and within profile limits, and measured force must be finite and non-negative.
+- [x] Added vendor adapter tests for command-only gripper capability with missing feedback, NaN/out-of-range commanded or measured width, and invalid force readings.
 - [x] Extended per-channel calibration regression coverage to smart-servo encoder ticks and step/direction pulse counts/frequencies, with different calibration values on adjacent channels.
 - [x] Ported the M5 invariant-evidence fix into this branch: task step outcomes and task failure snapshots now include top-level invariant violations, and Robot Studio displays broken invariants with stale-step guidance.
 - [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
