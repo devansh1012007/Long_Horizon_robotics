@@ -179,6 +179,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Existing authorization regression test verifies an unknown operator receives 401 from the global profile-validation endpoint.
 - [x] Moved vendor driver connection into the guarded lifecycle block so a partially successful vendor connect is stopped/disconnected on handshake failure; added a test that simulates this partial-open failure.
 - [x] Hardened low-level actuator input parsing to reject booleans and strings as PWM calibration or joint position/velocity numbers; added tests for these coercion cases.
+- [x] Hardened the shared `positions_match_profile` guard and physical-adapter duration parameters so boolean/string values cannot be converted into joint targets or one-second commands; added common, ESP32 and ROS 2 regression tests.
+- [x] Hardened vendor telemetry type checks for measured/commanded/velocity values, joint/device fault flags and timestamps; vendor durations now require real numeric values and finite timestamped state.
 - [x] Added ROS 2 gripper-joint feedback range enforcement: a measured gripper width outside the registered profile bounds sets a device fault, and only a subsequent valid gripper sample clears the adapter fault. Added an out-of-range/recovery regression test.
 - [x] ROS 2 now advertises gripper capability only while the configured gripper joint is present in the live joint-state stream; missing feedback disables gripper commands instead of letting a later pick/place fail after approach motion.
 - [x] Added a regression test for disappearing gripper joint feedback and specific `UnsupportedCapabilityError` behaviour.
