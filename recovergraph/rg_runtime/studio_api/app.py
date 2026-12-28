@@ -309,9 +309,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             require_lease(handle, operator, payload.session_id)
             if handle.armed_session_id != payload.session_id:
                 raise HTTPException(status_code=423, detail="explicitly arm the robot before jogging")
-            if (handle.active_motion_cancel_event is not None
-                    and not handle.active_motion_cancel_event.is_set()):
-                raise HTTPException(status_code=423, detail="another jog is already in progress")
+            if handle.active_motion_cancel_event is not None:
+                raise HTTPException(status_code=423, detail="another jog is in progress or stopping")
             try:
                 runtime._require_connected()
                 runtime._require_fresh_telemetry()
@@ -533,6 +532,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 raise HTTPException(status_code=409, detail="robot disconnect is in progress")
             if handle.task_execution_active:
                 raise HTTPException(status_code=409, detail="another manipulation step is active")
+            if handle.active_motion_cancel_event is not None:
+                raise HTTPException(status_code=409, detail="a manual jog is in progress or stopping")
             require_lease(handle, operator, payload.session_id)
             handle.task_execution_active = True
         try:
