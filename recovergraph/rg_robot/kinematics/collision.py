@@ -49,6 +49,83 @@ class SelfCollisionResult:
         )
 
 
+@dataclass(frozen=True)
+class SceneCollisionPair:
+    link_name: str
+    geometry_name: str
+    object_name: str
+    separation_m: float
+    required_separation_m: float
+
+
+@dataclass(frozen=True)
+class SceneClearanceResult:
+    geometry_configured: bool
+    missing_links: tuple[str, ...] = ()
+    unsupported_geometries: tuple[str, ...] = ()
+    collisions: tuple[SceneCollisionPair, ...] = ()
+
+    @property
+    def model_complete(self) -> bool:
+        return (
+            self.geometry_configured
+            and not self.missing_links
+            and not self.unsupported_geometries
+        )
+
+
+def _collision_spheres_at(
+    kinematics: Kinematics,
+    q,
+) -> tuple[
+    bool,
+    tuple[str, ...],
+    tuple[str, ...],
+    list[CollisionSphere],
+]:
+    """Resolve a complete link collision model at one joint configuration."""
+    chain = kinematics.chain
+    link_names = [chain.base_link, *(joint.child for joint in chain.joints)]
+    configured_links = {
+        name for name, shapes in chain.link_collisions.items() if shapes
+    }
+    if not configured_links:
+        return False, (), (), []
+
+    missing_links = tuple(
+        name for name in link_names if name not in configured_links
+    )
+    unsupported = tuple(
+        f"{link_name}/{shape.name}:{shape.geometry_type}"
+        for link_name, shapes in chain.link_collisions.items()
+        for shape in shapes
+        if shape.bounding_radius is None
+    )
+    if missing_links or unsupported:
+        return True, missing_links, unsupported, []
+
+    q = np.asarray(q, float)
+    if not np.all(np.isfinite(q)):
+        raise ValueError("joint configuration must contain only finite values")
+    transforms = kinematics.link_transforms(q)
+    spheres: list[CollisionSphere] = []
+    for link_name in link_names:
+        link_transform = transforms[link_name]
+        for shape in chain.link_collisions.get(link_name, []):
+            collision_transform = link_transform @ homogeneous(
+                shape.origin_xyz, shape.origin_rpy
+            )
+            radius = shape.bounding_radius
+            assert radius is not None
+            spheres.append(CollisionSphere(
+                link_name=link_name,
+                geometry_name=shape.name,
+                center=collision_transform[:3, 3].copy(),
+                radius_m=radius,
+            ))
+    return True, (), (), spheres
+
+
 def inspect_self_collision(
     kinematics: Kinematics,
     q,
@@ -65,51 +142,21 @@ def inspect_self_collision(
     if not math.isfinite(margin_m) or margin_m < 0:
         raise ValueError("margin_m must be finite and non-negative")
 
-    chain = kinematics.chain
-    link_names = [chain.base_link, *(joint.child for joint in chain.joints)]
-    configured_links = {
-        name for name, shapes in chain.link_collisions.items() if shapes
-    }
-    if not configured_links:
+    configured, missing, unsupported, spheres = _collision_spheres_at(
+        kinematics, q
+    )
+    if not configured:
         return SelfCollisionResult(geometry_configured=False)
-
-    missing_links = tuple(
-        name for name in link_names if name not in configured_links
-    )
-    unsupported = tuple(
-        f"{link_name}/{shape.name}:{shape.geometry_type}"
-        for link_name, shapes in chain.link_collisions.items()
-        for shape in shapes
-        if shape.bounding_radius is None
-    )
-    if missing_links or unsupported:
+    if missing or unsupported:
         return SelfCollisionResult(
             geometry_configured=True,
-            missing_links=missing_links,
+            missing_links=missing,
             unsupported_geometries=unsupported,
         )
 
-    transforms = kinematics.link_transforms(q)
-    spheres: list[CollisionSphere] = []
-    for link_name in link_names:
-        link_transform = transforms[link_name]
-        for shape in chain.link_collisions.get(link_name, []):
-            collision_transform = link_transform @ homogeneous(
-                shape.origin_xyz, shape.origin_rpy
-            )
-            radius = shape.bounding_radius
-            # The completeness check above guarantees a supported primitive.
-            assert radius is not None
-            spheres.append(CollisionSphere(
-                link_name=link_name,
-                geometry_name=shape.name,
-                center=collision_transform[:3, 3].copy(),
-                radius_m=radius,
-            ))
-
     adjacent = {
         frozenset((joint.parent, joint.child))
-        for joint in chain.joints
+        for joint in kinematics.chain.joints
     }
     collisions: list[SelfCollisionPair] = []
     for index, first in enumerate(spheres):
@@ -134,6 +181,75 @@ def inspect_self_collision(
         collisions=tuple(collisions),
     )
 
+
+def inspect_scene_clearance(
+    kinematics: Kinematics,
+    q,
+    objects,
+    *,
+    margin_m: float = 0.0,
+) -> SceneClearanceResult:
+    """Check link collision volumes against spherical scene obstacles.
+
+    Each obstacle is a tuple of name, XYZ position in metres and radius in
+    metres. Link primitives use conservative enclosing spheres, so this
+    checks the physical link volume rather than joint-frame points. Meshes
+    and incomplete link models fail closed and are never silently skipped.
+    """
+    if not math.isfinite(margin_m) or margin_m < 0:
+        raise ValueError("margin_m must be finite and non-negative")
+
+    configured, missing, unsupported, spheres = _collision_spheres_at(
+        kinematics, q
+    )
+    if not configured:
+        return SceneClearanceResult(geometry_configured=False)
+    if missing or unsupported:
+        return SceneClearanceResult(
+            geometry_configured=True,
+            missing_links=missing,
+            unsupported_geometries=unsupported,
+        )
+
+    validated_objects: list[tuple[str, np.ndarray, float]] = []
+    for item in objects:
+        try:
+            name, position, radius = item
+            center = np.asarray(position, dtype=float)
+            radius_m = float(radius)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "scene objects must be (name, finite xyz position, radius) tuples"
+            ) from exc
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("scene object name must be a non-empty string")
+        if center.shape != (3,) or not np.all(np.isfinite(center)):
+            raise ValueError(
+                f"scene object {name!r} position must contain three finite values"
+            )
+        if not math.isfinite(radius_m) or radius_m < 0:
+            raise ValueError(
+                f"scene object {name!r} radius must be finite and non-negative"
+            )
+        validated_objects.append((name, center, radius_m))
+
+    collisions: list[SceneCollisionPair] = []
+    for sphere in spheres:
+        for object_name, center, object_radius in validated_objects:
+            separation = float(np.linalg.norm(sphere.center - center))
+            required = sphere.radius_m + object_radius + margin_m
+            if separation <= required:
+                collisions.append(SceneCollisionPair(
+                    link_name=sphere.link_name,
+                    geometry_name=sphere.geometry_name,
+                    object_name=object_name,
+                    separation_m=separation,
+                    required_separation_m=required,
+                ))
+    return SceneClearanceResult(
+        geometry_configured=True,
+        collisions=tuple(collisions),
+    )
 
 def sampled_trajectory_waypoints(
     trajectory: JointTrajectory,
