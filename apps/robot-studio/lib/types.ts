@@ -183,6 +183,7 @@ export type TaskVerification = {
   reason?: string | null;
   observation_age_s?: number | null;
   fault_hypotheses?: string[];
+  invariant_violations?: string[];
   observed_pose?: number[] | null;
   delta_m?: number | null;
 };
@@ -199,6 +200,7 @@ export type TaskOutcome = {
   verified?: boolean;
   reason?: string;
   verification?: TaskVerification;
+  invariant_violations?: string[];
   diagnosis?: { argmax: string; posterior: Record<string, number> };
   recovery_decision?: TaskRecoveryDecision;
   probe_suggestion?: { name: string; expected_information_gain: number } | null;
