@@ -220,6 +220,28 @@ force limit is available. Unknown preconditions are rejected. A downstream
 step is marked stale even when it had previously been verified if an upstream
 effect it depended on becomes uncertain.
 
+Task DAG invariants are evaluated from the calibrated current scene.
+The live verifier supports `gripper_empty`, `holding(object)`,
+`in(object,region)` and `on(object,support)` / `on(object,table)`.
+An invariant must be declared as `<predicate> must hold until end` and
+must be established by a matching subgoal effect before it becomes active.
+`in()` requires the complete axis-aligned object box to fit inside the
+tracked region box (with a 1 cm measurement margin). `on()` requires the
+object footprint to be supported and bottom-to-top contact within the
+configured tolerance; `on(object,table)` is checked against the configured
+workspace table height. `holding()` and `gripper_empty` require both current
+zero-miss object/gripper telemetry. These are conservative camera-derived
+geometric checks, not mesh-level semantic understanding; unavailable
+dimensions or uncertain tracks fail the invariant. Unsupported invariant
+forms or invariants without a matching verified producer effect are rejected
+at task registration.
+
+Active invariants are rechecked before each later trajectory and after each
+step. Losing one marks its producer subgoal stale, invalidates dependent DAG
+state, and blocks the next action until the invariant is re-established and
+the relevant step is revalidated. The Tasks panel shows pending versus active
+invariants.
+
 Every step starts with a durable approval record in the configured
 `ledger_path`. Trajectory segments, gripper acknowledgement/telemetry and
 post-action verification/diagnosis are appended to that per-robot JSONL ledger
