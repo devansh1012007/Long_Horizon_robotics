@@ -1165,6 +1165,50 @@ class TestCompatibilityReports:
         assert report.motion_ready is False
         assert any(issue.code == "adapter_key_mismatch" for issue in report.checks)
 
+    def test_hardware_adapter_cannot_be_relabelled_as_simulation(self):
+        profile = load_profile()
+        capabilities = RobotCapabilities(
+            device_id="desktop-controller",
+            adapter="esp32_servo",
+            actuator_count=len(profile.joint_order),
+            joint_control=True,
+            joint_feedback=False,
+            emergency_stop_input=False,
+        )
+
+        report = build_compatibility_report(
+            profile,
+            capabilities,
+            environment="kinematic_simulation",
+            model_path_base=PROFILE_DIR,
+        )
+
+        assert report.status == "blocked"
+        assert report.motion_ready is False
+        assert any(issue.code == "environment_mismatch" for issue in report.blockers)
+
+    def test_unknown_environment_is_blocked_for_compatibility(self):
+        profile = load_profile(ROS2_PROFILE)
+        capabilities = RobotCapabilities(
+            device_id="ros2-controller",
+            adapter="ros2",
+            actuator_count=len(profile.joint_order),
+            joint_control=True,
+            joint_feedback=False,
+            emergency_stop_input=False,
+        )
+
+        report = build_compatibility_report(
+            profile,
+            capabilities,
+            environment="mujoco_simulation",
+            model_path_base=PROFILE_DIR,
+        )
+
+        assert report.status == "blocked"
+        assert report.motion_ready is False
+        assert any(issue.code == "environment_mismatch" for issue in report.blockers)
+
     def test_unconnected_adapter_is_unverified_not_ready(self):
         profile = load_profile()
         report = build_compatibility_report(
