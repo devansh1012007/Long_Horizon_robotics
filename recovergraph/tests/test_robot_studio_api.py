@@ -634,6 +634,8 @@ class FakeVerifiedTrack:
         self.track_id = track_id
         self.class_name = "red_cube"
         self.visible = True
+        self.misses = 0
+        self.occluded_by_robot = False
         self.position = (0.10, 0.0, z)
         self.orientation = (0.0, 0.0, 0.0)
         self.confidence = confidence
@@ -1077,6 +1079,32 @@ class TestVerifiedManipulationTasks:
         assert "does not declare gripper capability" in denied.json()["detail"]
         assert adapter.commands == []
         assert adapter.gripper_commands == []
+
+    def test_pick_does_not_lift_when_object_track_is_occluded_after_grasp(self, tmp_path):
+        pre_lift = FakePersistedObservation(z=0.02, record_id="obs-grasped")
+        pre_lift.tracks[0].misses = 1
+        client, adapter, _, session_id = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            pre_lift,
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ], tmp_path)
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        response = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "blocked"
+        assert "lift motion was withheld" in response.json()["steps"][0]["last_outcome"]["detail"]
+        assert len(adapter.commands) == 1
+        assert len(adapter.gripper_commands) == 1
 
     def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
         client, adapter, registry, _session_id = make_manipulation_fixture([
