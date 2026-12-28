@@ -109,6 +109,28 @@ def sweep_collision_kinematics() -> Kinematics:
     ))
 
 
+def scene_collision_kinematics() -> Kinematics:
+    source = SWEEP_COLLISION_URDF
+    source = source.replace(
+        '<collision><geometry><sphere radius="0.04"/></geometry></collision>',
+        '<collision><origin xyz="10 0 0"/><geometry>'
+        '<sphere radius="0.04"/></geometry></collision>',
+        1,
+    )
+    source = source.replace(
+        '<collision><geometry><sphere radius="0.04"/></geometry></collision>',
+        '<collision><origin xyz="-0.3 0 0"/><geometry>'
+        '<sphere radius="0.04"/></geometry></collision>',
+        1,
+    )
+    source = source.replace(
+        '<collision><origin xyz="-0.3 0 0"/>',
+        '<collision>',
+        1,
+    )
+    return Kinematics(build_chain(parse_urdf(source), "base", "tool"))
+
+
 def arm_profile() -> RobotProfile:
     return RobotProfile.from_dict({
         "robot": {"id": "arm-001", "name": "Test Arm", "model": "3r",
@@ -339,6 +361,60 @@ class TestArticulatedSafetySupervisor:
         }
         # Bounding spheres first touch before their centers coincide at t=0.5.
         assert collision["sample_t"] == pytest.approx(0.42, abs=0.02)
+
+    def test_scene_clearance_uses_link_volume_not_joint_frame_points(self):
+        profile = sweep_collision_profile()
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 0.1],
+            [[0.0, 0.0], [0.0, 0.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=scene_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        scene = SceneSnapshot(
+            objects=[("crate", (0.0, 0.0, 0.0), 0.01)],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        verdict = supervisor.review_trajectory(
+            trajectory, scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "object_clearance"
+        violation = next(
+            item for item in verdict.violations
+            if item["check"] == "object_clearance"
+        )
+        assert violation["link"] == "link1"
+        assert violation["object"] == "crate"
+
+    def test_held_scene_object_is_not_treated_as_external_obstacle(self):
+        profile = sweep_collision_profile()
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 0.1],
+            [[0.0, 0.0], [0.0, 0.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=scene_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        scene = SceneSnapshot(
+            objects=[("held-crate", (0.0, 0.0, 0.0), 0.01)],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+            held="held-crate",
+        )
+        verdict = supervisor.review_trajectory(
+            trajectory, scene=scene, now=10.0
+        )
+        assert verdict.accepted, verdict.violations
 
     def test_mesh_collision_model_fails_closed(self):
         traj = plan_move(ZERO, ZERO)
