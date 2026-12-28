@@ -322,13 +322,21 @@ class Ros2Adapter(RobotAdapter):
         self.get_capabilities().require("joint_control")
         if list(trajectory.joint_names) != profile.joint_order:
             raise CommandRejectedError("trajectory joint order differs from profile")
+        times = list(trajectory.times)
+        samples = list(trajectory.positions)
+        if len(times) != len(samples):
+            raise CommandRejectedError(
+                "trajectory must contain the same number of timestamps and joint samples"
+            )
         points = []
         previous = -math.inf
-        for timestamp, positions in zip(trajectory.times, trajectory.positions):
+        for timestamp, positions in zip(times, samples):
             value = float(timestamp)
             vector = [float(item) for item in positions]
-            if not math.isfinite(value) or value <= previous:
-                raise CommandRejectedError("trajectory times must be finite and increasing")
+            if not math.isfinite(value) or value < 0 or value <= previous:
+                raise CommandRejectedError(
+                    "trajectory times must be finite, non-negative and strictly increasing"
+                )
             if len(vector) != len(profile.joint_order) or any(
                 not math.isfinite(item) for item in vector
             ):
