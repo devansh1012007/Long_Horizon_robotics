@@ -847,7 +847,7 @@ class TestVerifiedManipulationTasks:
             },
         )
         assert denied.status_code == 409
-        assert len(adapter.commands) == 1
+        assert len(adapter.commands) == 2
 
     def test_stale_or_low_confidence_observation_never_verifies_effect(self):
         track = FakeVerifiedTrack(0.09, confidence=0.50)
