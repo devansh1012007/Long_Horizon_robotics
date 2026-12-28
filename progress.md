@@ -170,6 +170,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Hardened the ROS 2 adapter boundary to reject mismatched trajectory timestamp/sample arrays and negative `time_from_start` values rather than truncating or forwarding malformed durations.
 - [x] Added regression tests proving malformed ROS 2 trajectories are rejected before the transport receives any action.
 - [x] Closed a ROS 2 stop race: stop requests are generation-tracked while a FollowJointTrajectory goal is awaiting controller acceptance; a late-accepted goal is cancelled before the transport waits for its execution result.
+- [x] Strengthened ROS 2 stop confirmation: both active-goal cancellation and the pending-acceptance race now require a non-empty `goals_canceling` response from the controller; an empty/rejected cancel response surfaces as a transport fault instead of being reported as a successful stop.
+- [x] Added a test for a completed cancel-service response that does not confirm cancellation.
 - [x] Added a threaded transport regression test that issues stop while goal acceptance is pending and verifies the goal is cancelled and never reported successful.
 - [x] Made a configured ROS 2 e-stop monitor fail closed when its sample is missing, stale or future-dated: the adapter reports a device fault while preserving the separate asserted-e-stop signal.
 - [x] Added tests for stale and future e-stop samples, and for distinguishing a fresh asserted e-stop from monitor loss.
