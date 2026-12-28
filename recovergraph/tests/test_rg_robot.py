@@ -333,6 +333,17 @@ class TestEsp32AdapterEndToEnd:
             adapter.disconnect()
             device.stop()
 
+    def test_joint_move_rejects_boolean_duration_before_wire_command(self):
+        profile, device, adapter = self._make()
+        try:
+            targets = {joint: 0.0 for joint in profile.joint_order}
+            with pytest.raises(CommandRejectedError, match="real numeric value"):
+                adapter.move_to_joint_positions(targets, True)
+            assert device.positions == []
+        finally:
+            adapter.disconnect()
+            device.stop()
+
     def test_gripper_rejects_coercible_widths_and_unsupported_force(self):
         _, device, adapter = self._make()
         try:
