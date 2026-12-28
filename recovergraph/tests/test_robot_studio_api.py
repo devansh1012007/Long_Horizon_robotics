@@ -1106,6 +1106,22 @@ class TestVerifiedManipulationTasks:
         assert len(adapter.commands) == 1
         assert len(adapter.gripper_commands) == 1
 
+    def test_malformed_task_plan_types_return_422_without_motion(self, tmp_path):
+        client, adapter, _, _ = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+        ], tmp_path)
+        payload = make_pick_task_payload()
+        payload["task_graph"]["subgoals"][0]["args"] = ["red_cube"]
+        malformed = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert malformed.status_code == 422
+        assert "invalid step plan" in malformed.json()["detail"]
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
     def test_task_graph_size_limits_reject_oversized_graphs(self):
         client, _, _ = make_client()
         subgoals = [
