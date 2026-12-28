@@ -8,6 +8,7 @@ from ...interfaces.robot_adapter import (
     CommandAck,
     CommandRejectedError,
     GripperCommand,
+    GripperReading,
     JointReading,
     NotConnectedError,
     RobotAdapter,
@@ -112,6 +113,45 @@ class VendorSdkAdapter(RobotAdapter):
         if missing:
             raise AdapterError(f"vendor state omitted profile joints: {missing}")
         ordered = [by_name[name] for name in profile.joint_order]
+        gripper = state.gripper
+        if capabilities.gripper and not isinstance(gripper, GripperReading):
+            raise AdapterError(
+                "vendor declares gripper capability but reports no GripperReading"
+            )
+        if gripper is not None:
+            if not isinstance(gripper.state, str) or not gripper.state.strip():
+                raise AdapterError("vendor gripper state must be a non-empty string")
+            for field_name in ("commanded_width", "measured_width"):
+                raw_value = getattr(gripper, field_name)
+                if raw_value is None:
+                    continue
+                try:
+                    width = float(raw_value)
+                except (TypeError, ValueError) as exc:
+                    raise AdapterError(
+                        f"vendor gripper {field_name} must be a finite width"
+                    ) from exc
+                if not math.isfinite(width):
+                    raise AdapterError(
+                        f"vendor gripper {field_name} must be finite"
+                    )
+                if profile.gripper is not None and not (
+                    profile.gripper.min_width <= width <= profile.gripper.max_width
+                ):
+                    raise AdapterError(
+                        f"vendor gripper {field_name} is outside profile width limits"
+                    )
+            if gripper.measured_force is not None:
+                try:
+                    force = float(gripper.measured_force)
+                except (TypeError, ValueError) as exc:
+                    raise AdapterError(
+                        "vendor gripper measured_force must be finite and non-negative"
+                    ) from exc
+                if not math.isfinite(force) or force < 0:
+                    raise AdapterError(
+                        "vendor gripper measured_force must be finite and non-negative"
+                    )
         for reading in ordered:
             if capabilities.joint_feedback:
                 if reading.measured is None or not math.isfinite(float(reading.measured)):
@@ -130,7 +170,7 @@ class VendorSdkAdapter(RobotAdapter):
             fault_reason=state.fault_reason,
             emergency_stop=state.emergency_stop,
             joints=ordered,
-            gripper=state.gripper,
+            gripper=gripper,
             timestamp=float(state.timestamp),
         )
 
