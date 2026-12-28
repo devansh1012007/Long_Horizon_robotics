@@ -152,6 +152,32 @@ class TestKinematics:
         with pytest.raises((UrdfError, ValueError)):
             parse_urdf("<robot><joint/></robot>")
 
+    def test_urdf_collision_geometry_rejects_non_finite_origin(self):
+        source = COLLISION_URDF.replace(
+            '<origin xyz="0 0 0.01"/>',
+            '<origin xyz="nan 0 0.01"/>',
+        )
+        with pytest.raises(UrdfError, match="non-finite"):
+            parse_urdf(source)
+
+    def test_urdf_collision_geometry_rejects_unknown_primitive(self):
+        source = COLLISION_URDF.replace(
+            '<sphere radius="0.05"/>',
+            '<capsule radius="0.05" length="0.1"/>',
+            1,
+        )
+        with pytest.raises(UrdfError, match="supported geometry primitive"):
+            parse_urdf(source)
+
+    def test_urdf_collision_geometry_rejects_non_positive_dimensions(self):
+        source = COLLISION_URDF.replace(
+            '<sphere radius="0.05"/>',
+            '<sphere radius="0"/>',
+            1,
+        )
+        with pytest.raises(UrdfError, match="finite and positive"):
+            parse_urdf(source)
+
     def test_disconnected_chain_rejected(self):
         joints = parse_urdf(TWO_LINK_URDF)
         with pytest.raises(UrdfError):
