@@ -740,6 +740,22 @@ class LocalRobotRuntime:
                 self.adapter.stop(StopMode.HOLD)
             except Exception:
                 pass
+        current = self.state_machine.state
+        if current is ExecutionState.ARMED:
+            self.state_machine.transition(
+                ExecutionState.IDLE, "runtime disconnect"
+            )
+        elif current is ExecutionState.EXECUTING:
+            self.state_machine.transition(
+                ExecutionState.PAUSED, "runtime disconnect"
+            )
+            self.state_machine.transition(
+                ExecutionState.FAULTED, "execution interrupted by disconnect"
+            )
+        elif current is ExecutionState.PAUSED:
+            self.state_machine.transition(
+                ExecutionState.FAULTED, "runtime disconnect"
+            )
         # Keep the instance lock until adapter teardown has succeeded.
         self.adapter.disconnect()
         self._connected = False
