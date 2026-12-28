@@ -54,6 +54,13 @@ class VendorSdkAdapter(RobotAdapter):
                     "vendor reports gripper capability but the profile has no gripper limits")
             if not capabilities.device_id.strip() or not capabilities.adapter.strip():
                 raise AdapterError("vendor capability manifest requires device and adapter identity")
+            if not (
+                capabilities.adapter == self.adapter_name
+                or capabilities.adapter.startswith("vendor:")
+            ):
+                raise AdapterError(
+                    "vendor driver adapter identity must be 'vendor_sdk' or use the 'vendor:<provider>' namespace"
+                )
             self._profile = profile
             self._capabilities = capabilities
             self.get_robot_state()  # validate joint ordering and declared feedback
