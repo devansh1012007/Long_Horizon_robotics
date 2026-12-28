@@ -22,7 +22,7 @@ jobs:
         run: |
           pip install -r engine/requirements.txt mujoco httpx
           # Research core deps + pytest (dev extra); also makes rg_core/rgsim importable.
-          pip install -e "recovergraph[dev]"
+          pip install -e "recovergraph[dev,audit-signing]"
       - name: Engine service tests
         run: python3 -m pytest engine/tests -q
       - name: RecoverGraph core tests

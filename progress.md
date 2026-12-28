@@ -1,13 +1,13 @@
 # RecoverGraph implementation progress
 
-Updated: 2026-12-26
+Updated: 2026-12-28
 
 ## Execution baseline
 
 - Repository: `devansh1012007/Long_Horizon_robotics`
-- Current work branch: `phase/m4-robot-studio`
-- M4 base: `phase/m3-camera-perception`
-- Dependency chain: M1 PR #12 → M2 PR #13 → M3 PR #14 → M4 Robot Studio
+- Current work branch: `phase/m8-signed-ledger-checkpoints`
+- Base: `main` at M7 merge commit `a9e56300489950efd87bf7e2d26852dbf3974362`
+- Integrated milestone stack: M1–M7; PRs #12–#18 are closed as merged into `main`.
 - Plan of record: `recovergraph/docs/specs/robotics-platform-v0.1.md`
 - Migration reference: `recovergraph/docs/robotics/irobots-absorption-plan.md`
 - Camera integration guide: `recovergraph/docs/robotics/camera-perception.md`
@@ -27,11 +27,11 @@ Implemented on `phase/m1-articulated-mujoco`:
 - [x] Added optional simulation dependency and package registration.
 - [x] Updated ADR-012 and the RecoverGraph README.
 - [x] Required CI passed on the M1 branch (workflow 51747523416).
-- [ ] PR #12 merge — still open; do not merge M2 or M3 before this dependency is resolved.
+- [x] PR #12 merged into `main` as `4106799dee2c` after all four CI jobs passed.
 
 ## Milestone 2 — local runtime and ESP32 integration
 
-Implemented on `phase/m2-local-esp32-runtime`; PR #13 is open and stacked on PR #12.
+Implemented on `phase/m2-local-esp32-runtime`; PR #13 was merged into `main` as `f3bfa63746d1`.
 
 - [x] Hardened envelope decoding, finite timestamps, required boot identity, monotonic sequence handling and command IDs.
 - [x] Added canonical command fingerprints and simulator idempotency: same ID/same content replays the response; conflicting content is rejected.
@@ -45,11 +45,11 @@ Implemented on `phase/m2-local-esp32-runtime`; PR #13 is open and stacked on PR 
 - [x] Added PlatformIO reference build.
 - [x] Default firmware config remains non-actuating: zero joints, output disabled, no assumed pins or PWM endpoints.
 - [x] CI workflow 51773007809 passed: engine/research tests, dashboard build, native protocol + PlatformIO build, and engine/dashboard container builds.
-- [ ] PR #13 merge — still open; PR #12 must be merged first.
+- [x] PR #13 merged into `main` after PR #12; all four CI jobs passed on its head.
 
 ## Milestone 3 — camera and perception integration
 
-Implemented on `phase/m3-camera-perception`; PR #14 is open and stacked on M2 PR #13.
+Implemented on `phase/m3-camera-perception`; PR #14 was merged into `main` as `74fe434ac9ec`.
 
 - [x] Reused USB and ESP32-CAM camera sources rather than duplicating them.
 - [x] Replaced the RTSP stub with an OpenCV/FFmpeg RTSP/RTSPS adapter, configurable dimensions, bounded backend timeout parameters, failure accounting and credential-redacted health.
@@ -72,7 +72,7 @@ Implemented on `phase/m3-camera-perception`; PR #14 is open and stacked on M2 PR
 - [x] Added camera/perception setup guide: `recovergraph/docs/robotics/camera-perception.md`.
 - [x] Full CI passed on commit `bc872c6ce3dcff64df70af59ada6dc1cd5910bc1`, workflow `51775582515`: engine/research + RecoverGraph pytest, dashboard build, native protocol/PlatformIO firmware build, and engine/dashboard container builds.
 - [ ] Physical camera calibration and robot-mounted camera validation — not performed.
-- [x] Opened stacked M3 PR #14 against M2 PR #13.
+- [x] M3 PR #14 merged into `main` after M2; all four CI jobs passed on its head.
 
 ### M3 hardware boundary
 
@@ -84,7 +84,7 @@ Implemented on `phase/m3-camera-perception`; PR #14 is open and stacked on M2 PR
 
 ## Milestone 4 — Robot Studio operator application
 
-Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review are pending.
+Implemented on `phase/m4-robot-studio`; PR #15 was merged into `main` as `33338814fada` after all four CI jobs passed.
 
 - [x] Added a separate Robot Studio app at `/studio`; the research console at `/` remains unchanged.
 - [x] Added operator navigation for Overview, Robots, Live Control, Calibration, Tasks, Automation, Executions, Recovery History, Device Settings and System Operations.
@@ -121,7 +121,7 @@ Implemented on `phase/m4-robot-studio`; stacked on M3 PR #14. CI and PR review a
 
 ## Milestone 5 — Verified manipulation and outcome-driven recovery
 
-Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI passed on commit `59fb0d9d26ad4d6dd01c8e3b839d8971c513b9da`, workflow `51940217448`.
+Implemented on `phase/m5-verified-manipulation`; PR #16 was merged into `main` as `e1c4b8550ea4` after all four CI jobs passed on head `5e1feeea1195630d3a88de161b79b46afe56c658`.
 
 - [x] Added a per-robot `ManipulationTaskManager` that accepts an operator-authored task DAG and an explicit profile-ordered trajectory for each subgoal.
 - [x] Added task registration, inspection, single-step execution, recovery approval and no-motion revalidation endpoints to the loopback Robot Studio gateway.
@@ -157,7 +157,7 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI p
 
 ## Milestone 6 — generalized robot compatibility
 
-Ported to `phase/m6-generalized-robot-compatibility-rebased` directly on the verified M5 head. The original `phase/m6-generalized-robot-compatibility` development branch was left unchanged; stacked PR #17 is open.
+Ported to `phase/m6-generalized-robot-compatibility-rebased` directly on the verified M5 head. PR #17 was merged into `main` as `26925868e621`; the original development branch was left unchanged.
 
 - [x] Added a ROS 2 `ros2_control` adapter with a lazily loaded `rclpy` transport, profile-bound joint/action names, measured joint-state validation, gripper routing and e-stop monitoring.
 - [x] Added a vendor SDK adapter contract and normalization layer. Proprietary vendor drivers must implement the narrow driver interface; no specific vendor SDK or physical arm is claimed tested.
@@ -220,17 +220,17 @@ Ported to `phase/m6-generalized-robot-compatibility-rebased` directly on the ver
 - The vendor adapter is an interface for future vendor-specific implementations, not a bundled proprietary driver.
 - Profile import remains non-activating; changing a live profile requires a separate trusted-host commissioning and approval process.
 - The compatibility report is diagnostic and does not replace the independent runtime safety supervisor.
-- The original `phase/m6-generalized-robot-compatibility` branch still has its historical M4 ancestry. The integration branch `phase/m6-generalized-robot-compatibility-rebased` is based on M5, compares as one commit ahead/zero behind M5, and is proposed by PR #17.
+- The original `phase/m6-generalized-robot-compatibility` branch retains its historical M4 ancestry; the rebased integration branch was merged through PR #17. `main` now contains the M5 active-invariant evaluator and M6 compatibility gates.
 
 ## Next phases
 
-- M6 PR #17 is open and its push/PR CI is green; merge it only after its M5 dependency is accepted, in stack order.
-- M7 PR #18 is open and ready for review on top of M6; do not merge it ahead of M6.
-- Keep physical hardware commissioning separate from software CI.
+- M1–M7 are merged into `main` (PRs #12–#18); merge commits are recorded in the integration summary below.
+- M8 — signed audit checkpoints — is the current software milestone, adding an offline Ed25519 trust anchor to M7's hash-chained ledger.
+- Physical ROS 2/vendor/second-arm commissioning and emergency-stop validation remain a separate hardware acceptance activity.
 
 ## Verification policy
 
-- Keep M1, M2 and M3 PRs stacked until their dependencies are merged in order.
+- Preserve dependency order for future stacked milestones; retarget each PR to `main` after its predecessor is merged.
 - Do not remove tests or weaken safety gates to obtain green CI.
 - Report local/CI test outcomes separately from physical hardware validation.
 - Never describe commanded hobby-servo values as measured joint feedback.
@@ -238,9 +238,7 @@ Ported to `phase/m6-generalized-robot-compatibility-rebased` directly on the ver
 
 ## Milestone 7 — Tamper-evident execution ledger and read-only replay
 
-Implemented on phase/m7-tamper-evident-ledger-replay, stacked on the M6
-integration head. Scope is software-only forensic integrity; it does not claim
-physical commissioning or automatic motion replay.
+Merged into `main` through PR #18 as `a9e563004899`; final code head was `b0f4e6e3b0e41e7006d37d6b4d97236cf3da44d7`. Scope is software-only forensic integrity; it does not claim physical commissioning or automatic motion replay.
 
 - [x] Add versioned SHA-256 hash chaining to newly appended JSONL ledger rows, with canonical JSON, previous-hash linkage and monotonic physical-row sequence.
 - [x] Preserve old JSONL as readable legacy data while reporting it as legacy_unsealed; anchor any new sealed suffix to the exact legacy prefix bytes.
@@ -251,12 +249,57 @@ physical commissioning or automatic motion replay.
 - [x] Refuse appends to malformed, truncated or hash-invalid ledgers. Fsync appended records before returning.
 - [x] Validate the JSONL schema, reject duplicate JSON keys and non-finite JSON constants, and detect payload edits, row deletion/reordering and trailing truncation.
 - [x] Add recovergraph-ledger verify and recovergraph-ledger replay; replay is read-only event inspection and never loads robot adapters or sends commands.
-- [x] Full push and PR CI passed on exact head `cbe605ee40e67690361dba5e597a724e6004f657`: runs `52296239850` and `52296248501`, all four jobs green in each.
+- [x] Full push and PR CI passed on exact final head `b0f4e6e3b0e41e7006d37d6b4d97236cf3da44d7`: runs `52297595862` and `52297605660`, all four jobs green in each.
 
 ### M7 integrity boundary
 
 - A pure legacy file is readable but not cryptographically verified. The verifier never upgrades historical rows to verified.
 - A mixed legacy/sealed file reports legacy_unsealed; its newly sealed suffix is verified against an anchor derived from the exact legacy prefix bytes.
 - The chain detects row/content modification, deletion/reordering within the chain and partial-line truncation. Complete trailing-row deletion is detectable only when verify is given an independently stored expected chain tip. It cannot prevent an attacker with write access from rewriting the whole file and constructing a new chain.
-- This is not a digital signature, authenticated timestamp, WORM store or remote audit service. Independent retention/signing of the chain tip is a future trust-anchor feature.
+- M7 itself is not a digital signature, authenticated timestamp, WORM store or remote audit service. M8 adds an offline Ed25519 signature over a checkpoint; independent retention of both checkpoint and public key is still required.
 - Replay means chronological inspection of recorded events only. It does not execute commands or reproduce robot motion.
+
+
+## Integration summary — M1 through M7 merged
+
+All platform milestones M1–M7 have been merged into \`main\` in dependency order:
+
+| PR | Milestone | Merge commit |
+|---:|---|---|
+| #12 | M1 articulated MuJoCo model | \`4106799dee2c\` |
+| #13 | M2 local runtime and ESP32 | \`f3bfa63746d1\` |
+| #14 | M3 camera and perception | \`74fe434ac9ec\` |
+| #15 | M4 Robot Studio | \`33338814fada\` |
+| #16 | M5 verified manipulation and recovery | \`e1c4b8550ea4\` |
+| #17 | M6 generalized compatibility | \`26925868e621\` |
+| #18 | M7 tamper-evident ledger | \`a9e563004899\` |
+
+Each PR's exact head passed all four CI gates before merge: Python/RecoverGraph
+tests, dashboard build, ESP32 protocol/firmware build, and container image plus
+GHCR Compose validation. Physical commissioning remains unperformed.
+
+## Milestone 8 — signed execution-ledger checkpoints
+
+Active on \`phase/m8-signed-ledger-checkpoints\`, based on M7 merge commit
+\`a9e56300489950efd87bf7e2d26852dbf3974362\`.
+
+- [x] Add optional Ed25519 signing support using canonical JSON and SHA-256 public-key fingerprints.
+- [x] Sign the exact chain tip, physical line count, sealed-entry count, algorithm, key ID and UTC creation time.
+- [x] Verify both the signature and that the current ledger exactly matches the signed checkpoint.
+- [x] Refuse to sign empty or legacy-unsealed logs; reject malformed checkpoint JSON, duplicate keys, invalid signatures, wrong keys and changed ledgers.
+- [x] Write checkpoint files atomically and refuse accidental overwrite unless \`--force\` is supplied.
+- [x] Keep cryptography as an optional extra; M7 verify/replay remain available without it.
+- [ ] Run M8 tests and full CI on the branch and stacked PR head.
+- [ ] Review key custody, rotation, independent checkpoint retention and recovery procedures.
+
+### M8 trust boundary
+
+- Ed25519 verifies that the checkpoint was signed by the private key matching
+  the supplied public key and that signed checkpoint fields have not changed.
+  It does not establish a trusted timestamp or physical sensor/actuator truth.
+- Store the private key outside the repository and ledger host. Store exported
+  checkpoints and the public key independently of the ledger host.
+- A party able to compromise the signing key or replace the ledger, checkpoint
+  and public key together can defeat this trust model. Key custody and external
+  retention remain operator responsibilities.
+- M8 does not alter motion control, robot adapters or physical safety claims.

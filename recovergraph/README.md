@@ -230,3 +230,21 @@ detect that case. This is not a digital signature or remote trust anchor: an
 attacker able to rewrite the entire file can construct a new chain. Keep the
 expected tip in an independently controlled system for external tamper
 evidence.
+
+
+## Signed execution-ledger checkpoints (M8)
+
+M8 adds optional Ed25519 signatures over an exact, fully sealed ledger
+snapshot. Generate keys outside the repository, then create and verify a
+checkpoint:
+
+    recovergraph-ledger checkpoint create execution.jsonl --private-key ledger-signing-private.pem --output execution.checkpoint.json
+    recovergraph-ledger checkpoint verify execution.jsonl --checkpoint execution.checkpoint.json --public-key ledger-signing-public.pem
+
+Install the signing dependency with
+\`pip install -e "recovergraph[audit-signing]"\`. A checkpoint binds the ledger
+chain tip and row count. Keep the checkpoint and public key independently from
+the ledger host; storing all three together provides no protection against
+replacement by the same attacker. See
+[the M8 security and operations guide](docs/robotics/signed-ledger-checkpoints.md)
+for key custody and trust boundaries.
