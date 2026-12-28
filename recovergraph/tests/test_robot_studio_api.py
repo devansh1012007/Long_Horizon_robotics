@@ -1266,6 +1266,11 @@ class TestVerifiedManipulationTasks:
             observation("obs-after-place", [post_place_red, post_place_bin]),
             observation("obs-before-move", [pre_move_red, pre_move_bin, pre_move_blue]),
             observation("obs-after-move", [post_move_red, post_move_bin, post_move_blue]),
+            observation("obs-invariant-restored", [
+                FakeVerifiedTrack(0.10, track_id="red-0"),
+                post_move_bin,
+                post_move_blue,
+            ]),
         ], tmp_path)
         adapter.gripper_state = "closed"
         payload = {
@@ -1358,7 +1363,27 @@ class TestVerifiedManipulationTasks:
             steps["move-blue"]["last_outcome"]["invariant_violations"]
         )
         assert "place-red" in moved.json()["stale_steps"]
+        assert moved.json()["violated_invariants"] == [
+            "in(red_cube,bin) must hold until end"
+        ]
         assert len(adapter.commands) == 2
+
+        restored_source = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/place-red/revalidate",
+            headers=headers(),
+        )
+        assert restored_source.status_code == 200, restored_source.text
+        assert restored_source.json()["steps"][0]["status"] == "verified"
+        assert restored_source.json()["violated_invariants"] == []
+
+        restored_dependent = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/move-blue/revalidate",
+            headers=headers(),
+        )
+        assert restored_dependent.status_code == 200, restored_dependent.text
+        assert restored_dependent.json()["status"] == "completed"
+        assert restored_dependent.json()["violated_invariants"] == []
+        assert len(adapter.commands) == 2, "revalidation must never replay either trajectory"
 
     def test_malformed_task_plan_types_return_422_without_motion(self, tmp_path):
         client, adapter, _, _ = make_manipulation_fixture([
