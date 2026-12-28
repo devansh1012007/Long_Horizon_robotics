@@ -9,6 +9,7 @@ from rg_robot.interfaces.robot_adapter import RobotState, TelemetrySample
 from rg_robot.kinematics.kinematics import Kinematics
 from rg_robot.kinematics.urdf import build_chain, parse_urdf
 from rg_robot.profiles.robot_profile import RobotProfile
+from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime import (
     ArticulatedSafetySupervisor,
     ExecutionLedger,
