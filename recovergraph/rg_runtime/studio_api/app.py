@@ -246,6 +246,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         lease = require_lease(handle, operator, payload.session_id)
         with handle.lock:
             lease = require_lease(handle, operator, payload.session_id)
+            if handle.active_motion_cancel_event is not None:
+                handle.active_motion_cancel_event.set()
+            if handle.manipulation_manager is not None:
+                handle.manipulation_manager.request_stop()
             try:
                 handle.runtime.stop()
             except Exception:
