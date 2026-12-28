@@ -173,6 +173,7 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added vendor adapter tests for command-only gripper capability with missing feedback, NaN/out-of-range commanded or measured width, and invalid force readings.
 - [x] Extended per-channel calibration regression coverage to smart-servo encoder ticks and step/direction pulse counts/frequencies, with different calibration values on adjacent channels.
 - [x] Made RobotCapabilities manifests strict at construction/deserialization: capability flags must be real booleans, actuator_count must be a non-negative integer, and identity/version fields must be non-empty strings. This prevents values such as JSON `"false"` from being coerced into a truthy safety capability.
+- [x] Froze RobotCapabilities after validation so callers cannot mutate an established adapter manifest (for example, flipping emergency_stop_input or joint_feedback after handshake); added an immutability regression test.
 - [x] Added tests for string/integer/null capability flags, invalid actuator counts, direct constructor validation and valid false-valued round trips.
 - [x] Closed a Robot Studio authorization gap: profile validation now requires both the gateway token and an operator ID allow-listed for at least one registered robot; the registry exposes only a boolean authorization check, not robot membership details.
 - [x] Existing authorization regression test verifies an unknown operator receives 401 from the global profile-validation endpoint.
