@@ -205,6 +205,9 @@ class ManipulationTaskManager:
             not isinstance(object_class, str) or not object_class.strip()
         ):
             raise ManipulationTaskError("subgoal obj must be a non-empty object class name")
+        if subgoal.skill in {"pick", "place"} and not self.runtime.profile.workspace.contains(target_pose[:3]):
+            raise ManipulationTaskError(
+                f"{subgoal.skill} expected object pose must lie inside the configured robot workspace")
         if subgoal.skill == "pick" and object_class:
             required_preconditions = {f"reachable({object_class})", "gripper_empty"}
             missing_preconditions = required_preconditions - set(subgoal.pre)
@@ -530,9 +533,14 @@ class ManipulationTaskManager:
                         f"precondition reachable({object_class}) is outside the configured workspace")
                 continue
             if head == "holding":
-                held = gripper_state in {"holding", "closed"} and any(
-                    float(track.position[2]) >= 0.05 for track in candidates
-                )
+                held_track = False
+                for track in candidates:
+                    position = np.asarray(track.position, dtype=float)
+                    if (position.shape == (3,) and np.all(np.isfinite(position))
+                            and float(position[2]) >= 0.05):
+                        held_track = True
+                        break
+                held = gripper_state in {"holding", "closed"} and held_track
                 if not held:
                     raise ManipulationTaskError(
                         f"precondition holding({object_class}) is not confirmed by gripper and camera")
@@ -604,13 +612,18 @@ class ManipulationTaskManager:
             corrupted.extend([f"holding({obj})", f"pose({obj})"])
         elif fault in {"f_pose", "f_perception"} and obj:
             corrupted.append(f"pose({obj})")
+            if subgoal.skill == "pick":
+                corrupted.append(f"holding({obj})")
+            elif subgoal.skill == "place":
+                corrupted.extend(subgoal.eff)
         elif fault == "f_collision":
             objects = {
                 str(candidate.args.get("obj"))
                 for candidate in run.graph.subgoals.values()
                 if candidate.args.get("obj")
             }
-            corrupted.extend(f"pose({name})" for name in sorted(objects))
+            for name in sorted(objects):
+                corrupted.extend([f"pose({name})", f"holding({name})"])
         elif fault == "f_controller":
             corrupted.extend(subgoal.eff)
         return corrupted
@@ -936,6 +949,14 @@ class ManipulationTaskManager:
             )
             if observation_error:
                 verification_dict["reason"] = observation_error
+            verification_dict["approach_execution_id"] = result.execution_id
+            verification_dict["gripper_execution_id"] = (
+                gripper_result.get("execution_id") if gripper_result else None
+            )
+            verification_dict["lift_execution_id"] = (
+                post_gripper_result.execution_id if post_gripper_result else None
+            )
+            verification_dict["pre_lift_observation_record_id"] = pre_lift_observation_id
 
             if verified:
                 try:
