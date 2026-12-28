@@ -1074,6 +1074,75 @@ class TestVendorSdkAdapter:
         finally:
             adapter.disconnect()
 
+    @pytest.mark.parametrize(
+        ("mutate_state", "sequence", "extras", "message"),
+        [
+            (
+                lambda state: setattr(state.joints[0], "measured", True),
+                1,
+                {},
+                "real numeric value",
+            ),
+            (
+                lambda state: setattr(state.joints[0], "fault", "false"),
+                1,
+                {},
+                "fault flag.*boolean",
+            ),
+            (lambda state: None, True, {}, "sequence.*non-negative integer"),
+            (lambda state: None, -1, {}, "sequence.*non-negative integer"),
+            (lambda state: None, 1, [], "extras must be an object"),
+        ],
+    )
+    def test_vendor_streaming_telemetry_uses_full_state_validation(
+        self, mutate_state, sequence, extras, message
+    ):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        try:
+            sample_state = driver.get_robot_state()
+            mutate_state(sample_state)
+            driver.get_telemetry = lambda: TelemetrySample(
+                state=sample_state,
+                sequence=sequence,
+                extras=extras,
+            )
+
+            with pytest.raises(AdapterError, match=message):
+                adapter.get_telemetry()
+        finally:
+            adapter.disconnect()
+
+    @pytest.mark.parametrize(
+        ("field", "value", "message"),
+        [
+            ("measured", 100.0, "measured joint.*outside profile limits"),
+            ("commanded", -100.0, "commanded joint.*outside profile limits"),
+            ("velocity", 100.0, "velocity.*exceeds profile limits"),
+        ],
+    )
+    def test_vendor_joint_state_must_respect_profile_actuator_limits(
+        self, field, value, message
+    ):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original = driver.get_robot_state
+
+        def invalid_state():
+            state = original()
+            setattr(state.joints[0], field, value)
+            return state
+
+        driver.get_robot_state = invalid_state
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(AdapterError, match=message):
+            adapter.connect(profile)
+
+        assert driver.connected is False
+
     def test_vendor_capability_cannot_claim_feedback_without_measurements(self):
         profile = vendor_profile()
         adapter = VendorSdkAdapter(FakeVendorDriver(feedback=True))
