@@ -225,6 +225,11 @@ class Esp32RobotAdapter(RobotAdapter):
         assert self._protocol is not None and self._profile is not None
         self.get_capabilities().require("joint_control")
         positions_match_profile(positions, self._profile.joint_order)
+        if isinstance(duration_s, bool) or not isinstance(duration_s, Real):
+            raise CommandRejectedError("duration_s must be a real numeric value")
+        duration = float(duration_s)
+        if not math.isfinite(duration) or duration <= 0:
+            raise CommandRejectedError("duration_s must be finite and positive")
         for joint, target in positions.items():
             spec = self._profile.actuator(joint)
             if spec is not None and not spec.contains(target):
@@ -234,7 +239,7 @@ class Esp32RobotAdapter(RobotAdapter):
                     f"{spec.max_position:.3f}]")
         ordered = [positions[j] for j in self._profile.joint_order]
         env = self._protocol.trajectory_segment(
-            ordered, int(max(0.0, duration_s) * 1000.0),
+            ordered, int(duration * 1000.0),
             command_id=command_id)
         return self._send_and_wait(env)
 
