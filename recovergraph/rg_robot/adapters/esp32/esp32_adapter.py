@@ -33,7 +33,7 @@ from ...interfaces.robot_adapter import (
 )
 from ...profiles.robot_profile import RobotProfile
 from . import protocol as P
-from .transport import Transport, TransportError
+from .transport import PipeTransport, Transport, TransportError
 
 _LINK_ERRORS = (OSError, TransportError)
 
@@ -54,6 +54,11 @@ class Esp32RobotAdapter(RobotAdapter):
         if environment not in {"hardware", "esp32_protocol_simulation"}:
             raise ValueError(
                 "environment must be 'hardware' or 'esp32_protocol_simulation'")
+        if environment == "esp32_protocol_simulation" and type(transport) is not PipeTransport:
+            raise ValueError(
+                "esp32_protocol_simulation requires the in-memory PipeTransport; "
+                "serial and TCP transports must remain labelled hardware"
+            )
         self.transport = transport
         self.environment = environment
         self._expected_device_id = device_id
