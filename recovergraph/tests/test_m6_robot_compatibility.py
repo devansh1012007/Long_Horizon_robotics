@@ -225,6 +225,47 @@ class TestProfileInterchangeAndValidation:
         with pytest.raises(RobotProfileError):
             RobotProfile.from_dict(data)
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("require_calibration", "false"),
+            ("require_calibration", "true"),
+            ("require_calibration", 0),
+            ("require_calibration", 1),
+            ("require_camera", "false"),
+            ("require_camera", "true"),
+            ("require_camera", 0),
+            ("require_camera", 1),
+            ("require_camera", None),
+        ],
+    )
+    def test_profile_safety_flags_reject_truthy_non_boolean_values(self, field, value):
+        data = load_profile().to_dict()
+        data["safety"][field] = value
+
+        with pytest.raises(RobotProfileError, match="safety requirements must be booleans"):
+            RobotProfile.from_dict(data)
+
+    def test_profile_safety_flags_preserve_real_boolean_values(self):
+        data = load_profile().to_dict()
+        data["safety"]["require_calibration"] = False
+        data["safety"]["require_camera"] = True
+
+        restored = RobotProfile.from_dict(data)
+
+        assert restored.safety.require_calibration is False
+        assert restored.safety.require_camera is True
+
+    def test_yaml_profile_safety_flags_do_not_coerce_quoted_false(self):
+        profile = load_profile()
+        yaml_source = profile.to_yaml_string().replace(
+            "require_camera: true",
+            'require_camera: "false"',
+        )
+
+        with pytest.raises(RobotProfileError, match="safety requirements must be booleans"):
+            RobotProfile.from_yaml_string(yaml_source)
+
     def test_ros2_profile_requires_absolute_graph_names(self):
         data = load_profile(ROS2_PROFILE).to_dict()
         data["communication"]["joint_state_topic"] = "joint_states"
