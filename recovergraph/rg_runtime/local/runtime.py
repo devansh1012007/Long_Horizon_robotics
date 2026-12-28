@@ -746,26 +746,27 @@ class LocalRobotRuntime:
                 self.adapter.stop(StopMode.HOLD)
             except Exception:
                 pass
+        # Keep the instance lock and the current execution state until adapter
+        # teardown has succeeded. In-flight bounded motion may settle into PAUSED
+        # while stop() unblocks it, so normalize the state only after disconnect.
+        self.adapter.disconnect()
+        self._connected = False
         current = self.state_machine.state
         if current is ExecutionState.ARMED:
             self.state_machine.transition(
                 ExecutionState.IDLE, "runtime disconnect"
             )
+            current = ExecutionState.IDLE
         elif current is ExecutionState.EXECUTING:
             self.state_machine.transition(
                 ExecutionState.PAUSED, "runtime disconnect"
             )
+            current = ExecutionState.PAUSED
+        if current in (ExecutionState.PAUSED, ExecutionState.RECOVERING):
             self.state_machine.transition(
                 ExecutionState.FAULTED, "execution interrupted by disconnect"
             )
-        elif current is ExecutionState.PAUSED:
-            self.state_machine.transition(
-                ExecutionState.FAULTED, "runtime disconnect"
-            )
-        # Keep the instance lock until adapter teardown has succeeded.
-        self.adapter.disconnect()
-        self._connected = False
-        current = self.state_machine.state
+            current = ExecutionState.FAULTED
         if current is not ExecutionState.DISCONNECTED:
             self.state_machine.transition(
                 ExecutionState.DISCONNECTED, "local adapter disconnected"
