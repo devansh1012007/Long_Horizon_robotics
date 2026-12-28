@@ -17,6 +17,7 @@ import math
 import os
 import tempfile
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 
 
@@ -184,7 +185,7 @@ class RobotProfile:
                 manufacturer=robot.get("manufacturer", "custom"),
                 model=robot.get("model", ""),
                 adapter=robot.get("adapter", "")),
-            version=int(d.get("version", 1)),
+            version=d.get("version", 1),
             kinematics=KinematicsSpec(**{
                 **d.get("kinematics", {}),
                 "joint_order": list(d.get("kinematics", {}).get(
@@ -192,15 +193,15 @@ class RobotProfile:
             actuators=[ActuatorSpec(
                 joint=a["joint"], type=a.get("type", "servo_pwm"),
                 channel=a.get("channel"),
-                min_position=float(a["min_position"]),
-                max_position=float(a["max_position"]),
-                max_velocity=(float(a["max_velocity"])
+                min_position=a["min_position"],
+                max_position=a["max_position"],
+                max_velocity=(a["max_velocity"]
                               if a.get("max_velocity") is not None else None))
                 for a in d.get("actuators", [])],
             gripper=(GripperSpec(
                 type=g.get("type", "parallel_jaw"),
-                max_width=float(g.get("max_width", 0.08)),
-                min_width=float(g.get("min_width", 0.0)))
+                max_width=g.get("max_width", 0.08),
+                min_width=g.get("min_width", 0.0))
                 if (g := d.get("gripper")) is not None else None),
             workspace=WorkspaceSpec(
                 min=tuple(d.get("workspace", {}).get(
@@ -214,7 +215,7 @@ class RobotProfile:
                     "require_calibration", True),
                 require_camera=d.get("safety", {}).get(
                     "require_camera", True),
-                maximum_command_age_ms=int(d.get("safety", {}).get(
+                maximum_command_age_ms=d.get("safety", {}).get(
                     "maximum_command_age_ms", 500)),
                 max_joint_velocity=d.get("safety", {}).get(
                     "max_joint_velocity")),
@@ -223,7 +224,7 @@ class RobotProfile:
                    if k in CommunicationSpec().__dataclass_fields__}),
             coordinate_convention=CoordinateConventionSpec(
                 **d.get("coordinate_convention", {})),
-            calibration_version=int(d.get("calibration_version", 0)),
+            calibration_version=d.get("calibration_version", 0),
         )
         profile.validate()
         return profile
@@ -373,10 +374,9 @@ class RobotProfile:
     def validate(self) -> None:
         """Strict structural and coordinate validation for adapter imports."""
         def finite(value, label: str) -> float:
-            try:
-                result = float(value)
-            except (TypeError, ValueError) as exc:
-                raise RobotProfileError(f"{label} must be numeric") from exc
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise RobotProfileError(f"{label} must be a numeric value")
+            result = float(value)
             if not math.isfinite(result):
                 raise RobotProfileError(f"{label} must be finite")
             return result
