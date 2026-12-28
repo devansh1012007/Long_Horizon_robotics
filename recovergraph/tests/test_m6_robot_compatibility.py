@@ -581,10 +581,34 @@ class TestVendorSdkAdapter:
 
         assert driver.connected is False
 
+    def test_vendor_actuation_capability_can_report_missing_gripper_feedback(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        driver.get_robot_state = lambda: RobotState(
+            connected=True,
+            joints=[
+                JointReading(
+                    name=name,
+                    commanded=0.0,
+                    measured=0.0,
+                    velocity=0.0,
+                )
+                for name in reversed(profile.joint_order)
+            ],
+            gripper=None,
+            timestamp=time.time(),
+        )
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        try:
+            assert adapter.get_capabilities().gripper is True
+            assert adapter.get_robot_state().gripper is None
+        finally:
+            adapter.disconnect()
+
     @pytest.mark.parametrize(
         ("gripper", "message"),
         [
-            (None, "no GripperReading"),
             (
                 GripperReading(state="open", measured_width=float("nan")),
                 "measured_width must be finite",
