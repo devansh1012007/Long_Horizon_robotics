@@ -267,6 +267,7 @@ class Ros2Adapter(RobotAdapter):
                     profile.gripper is not None
                     and profile.communication.gripper_action
                     and profile.communication.gripper_joint
+                    and profile.communication.gripper_joint in self._joint_positions
                     and self._gripper_action_ready
                 ),
                 velocity_control=False,
