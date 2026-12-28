@@ -124,6 +124,9 @@ function StepCard({
   const decision = step.last_outcome?.recovery_decision;
   const verification = step.last_outcome?.verification;
   const diagnosis = step.last_outcome?.diagnosis;
+  const invariantViolations = step.last_outcome?.invariant_violations
+    ?? verification?.invariant_violations
+    ?? [];
   const canRevalidate = step.status === "stale" || step.status === "recovery_required";
   const runnableRecovery = step.recovery_options.filter((action) => proposed.includes(action));
 
@@ -173,6 +176,24 @@ function StepCard({
             <div><p className="text-[9px] text-slate-600">Observation age</p><p className="font-mono text-xs text-slate-200">{verification.observation_age_s == null ? "—" : `${(verification.observation_age_s * 1000).toFixed(0)} ms`}</p></div>
             <div><p className="text-[9px] text-slate-600">Reason</p><p className="text-xs text-slate-200">{verification.reason ?? (verification.verified ? "expected effect confirmed" : "not verified")}</p></div>
           </div>
+        </div>
+      )}
+
+      {invariantViolations.length > 0 && (
+        <div className="mt-3 rounded-lg border border-rose-500/25 bg-rose-500/5 p-3">
+          <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-rose-200">
+            <ShieldAlert className="h-3.5 w-3.5" /> Task invariant broken
+          </div>
+          <ul className="mt-2 space-y-1">
+            {invariantViolations.map((invariant) => (
+              <li key={invariant} className="font-mono text-[10px] leading-relaxed text-rose-100">
+                {invariant}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[10px] text-slate-500">
+            Dependent steps are stale. Reobserve and revalidate before continuing.
+          </p>
         </div>
       )}
 
