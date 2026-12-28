@@ -55,8 +55,6 @@ class Ros2Adapter(RobotAdapter):
     """ros2_control adapter with strict capability and telemetry reporting."""
 
     adapter_name = "ros2"
-    environment = "hardware"
-
     def __init__(
         self,
         transport: Ros2Transport | None = None,
@@ -94,6 +92,10 @@ class Ros2Adapter(RobotAdapter):
         self._estop_timestamp = 0.0
         self._lock = threading.RLock()
         self._joint_state_event = threading.Event()
+
+    @property
+    def environment(self) -> str:
+        return "hardware"
 
     def connect(self, profile: RobotProfile) -> None:
         if self._connected:
