@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from dataclasses import FrozenInstanceError
 import threading
 import time
 from pathlib import Path
@@ -278,6 +279,17 @@ class TestCapabilityManifestValidation:
                 actuator_count=6,
                 joint_feedback=1,
             )
+
+    def test_validated_capability_manifest_is_immutable(self):
+        capabilities = RobotCapabilities(
+            device_id="controller",
+            adapter="ros2",
+            actuator_count=6,
+            emergency_stop_input=True,
+        )
+
+        with pytest.raises(FrozenInstanceError):
+            capabilities.emergency_stop_input = False
 
     def test_capability_manifest_valid_round_trip_preserves_false_values(self):
         original = RobotCapabilities(
