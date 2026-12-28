@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
 
 from ...interfaces.robot_adapter import (
     AdapterError,
@@ -207,6 +208,8 @@ class VendorSdkAdapter(RobotAdapter):
                 raise CommandRejectedError("gripper command must specify open or width")
             width = profile.gripper.max_width if command.open else profile.gripper.min_width
         else:
+            if isinstance(command.width, bool) or not isinstance(command.width, Real):
+                raise CommandRejectedError("gripper width must be a numeric value")
             width = float(command.width)
         if not math.isfinite(width) or not (
             profile.gripper.min_width <= width <= profile.gripper.max_width
