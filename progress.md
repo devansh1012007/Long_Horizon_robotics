@@ -180,6 +180,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Moved vendor driver connection into the guarded lifecycle block so a partially successful vendor connect is stopped/disconnected on handshake failure; added a test that simulates this partial-open failure.
 - [x] Hardened low-level actuator input parsing to reject booleans and strings as PWM calibration or joint position/velocity numbers; added tests for these coercion cases.
 - [x] Added ROS 2 gripper-joint feedback range enforcement: a measured gripper width outside the registered profile bounds sets a device fault, and only a subsequent valid gripper sample clears the adapter fault. Added an out-of-range/recovery regression test.
+- [x] ROS 2 now advertises gripper capability only while the configured gripper joint is present in the live joint-state stream; missing feedback disables gripper commands instead of letting a later pick/place fail after approach motion.
+- [x] Added a regression test for disappearing gripper joint feedback and specific `UnsupportedCapabilityError` behaviour.
 - [x] Enforced strict gripper command width types in ESP32, ROS 2 and vendor adapters, rejecting booleans/strings before transport or SDK calls; ESP32 also rejects unsupported force commands. Task-plan and recovery-plan parsing now use the same finite, profile-bounded numeric width validator.
 - [x] Added regression tests for bool/string widths across all hardware adapters and task-plan parsing.
 - [x] Ported the M5 invariant-evidence fix into this branch: task step outcomes and task failure snapshots now include top-level invariant violations, and Robot Studio displays broken invariants with stale-step guidance.
