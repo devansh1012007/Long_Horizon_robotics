@@ -1336,24 +1336,41 @@ class ManipulationTaskManager:
                 min_confidence=self.verification_confidence,
                 gripper_state=gripper_state,
             )
+            candidate_active_invariants = set(run.active_invariants)
+            if verification.verified:
+                for invariant, source_id in run.invariant_sources.items():
+                    if source_id == step_id:
+                        candidate_active_invariants.add(invariant)
+            verification_dict = verification.to_dict()
+            invariant_violations = self._invariant_violations(
+                run,
+                self._invariant_facts(observation, gripper_state),
+                candidate_active_invariants,
+            )
+            if invariant_violations:
+                verification_dict["verified"] = False
+                verification_dict["reason"] = "task_invariant_violation"
+                verification_dict["invariant_violations"] = invariant_violations
             state.last_outcome = {
-                "verified": bool(verification.verified),
-                "verification": verification.to_dict(),
+                "verified": bool(verification_dict["verified"]),
+                "verification": verification_dict,
                 "observation_record_id": observation.observation_record_id,
                 "revalidated": True,
+                "invariant_violations": invariant_violations,
             }
             self._record_verification(
                 f"revalidate-{uuid.uuid4().hex}",
                 step_id,
                 run.plans[step_id].skill,
                 observation.observation_record_id,
-                verification.to_dict(),
+                verification_dict,
                 None,
                 None,
                 [],
-                None if verification.verified else "revalidation_did_not_confirm_effect",
+                None if verification_dict["verified"] else "revalidation_did_not_confirm_effect",
             )
-            if verification.verified and observation.observation_record_id is not None:
+            if verification_dict["verified"] and observation.observation_record_id is not None:
+                run.active_invariants = candidate_active_invariants
                 state.status = "verified"
             else:
                 state.status = "recovery_required"
