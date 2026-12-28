@@ -278,3 +278,20 @@ explicit \`instance_lock_path\` to every cooperating process. The lock is a
 same-host process-coordination mechanism, not a distributed lock, a hardware
 safety interlock, or a replacement for the physical emergency stop. Direct
 controller access by a program that ignores the lock is outside its scope.
+
+
+
+## Link-level self-collision review (M11)
+
+The articulated safety supervisor can inspect URDF link collision primitives
+over a densified trajectory. Sphere, cylinder and box primitives are currently
+checked using conservative enclosing spheres; directly adjacent links are
+excluded from self-collision pairs. The supervisor rejects partial models,
+unsupported mesh geometry and trajectories that exceed the bounded sampling
+budget. A model with no collision geometry is blocked by default; the
+explicit legacy-fixture opt-out leaves a visible `not_evaluated` warning and
+is not suitable for physical motion.
+
+This is a conservative software check, not mesh-accurate collision detection,
+continuous-time proof or safety-rated robot protection. See
+[the M11 collision geometry and verification boundary](docs/robotics/self-collision.md).
