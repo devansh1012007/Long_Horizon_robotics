@@ -629,6 +629,23 @@ class TestVendorSdkAdapter:
         finally:
             runtime.disconnect()
 
+    def test_vendor_connect_failure_stops_and_disconnects_partial_session(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+
+        def partially_connect_then_fail(_profile):
+            driver.connected = True
+            raise RuntimeError("vendor handshake failed after opening transport")
+
+        driver.connect = partially_connect_then_fail
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(RuntimeError, match="vendor handshake failed"):
+            adapter.connect(profile)
+
+        assert driver.connected is False
+        assert driver.stop_modes == [StopMode.HOLD]
+
     def test_vendor_driver_rejects_unscoped_adapter_identity(self):
         profile = vendor_profile()
         driver = FakeVendorDriver()
