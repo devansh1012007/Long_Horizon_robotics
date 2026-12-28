@@ -22,6 +22,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+from numbers import Real
 
 import numpy as np
 
@@ -236,7 +237,11 @@ def positions_match_profile(positions: dict, joint_order: list) -> None:
             f"joint positions must name exactly {joint_order}; "
             f"missing={missing}, unknown={extra}")
     for name, value in positions.items():
-        if not np.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError(
+                f"joint position for {name!r} must be a real numeric value"
+            )
+        if not np.isfinite(float(value)):
             raise ValueError(f"non-finite position for joint {name!r}")
 
 
