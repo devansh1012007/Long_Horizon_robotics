@@ -871,6 +871,22 @@ class TestVerifiedManipulationTasks:
         assert stale.reason == "stale_observation"
 
         track.last_seen = time.time()
+        track.confidence = 1.0
+        track.misses = 1
+        missed = verify_observation(
+            expected, [track], now=time.time(), min_confidence=0.90)
+        assert not missed.verified
+        assert missed.reason == "target_not_observed_in_current_frame"
+
+        track.misses = 0
+        track.occluded_by_robot = True
+        occluded = verify_observation(
+            expected, [track], now=time.time(), min_confidence=0.90)
+        assert not occluded.verified
+        assert occluded.reason == "target_not_observed_in_current_frame"
+        track.occluded_by_robot = False
+
+        track.last_seen = time.time()
         track.class_name = "blue_cube"
         class_mismatch = verify_observation(
             ExpectedEffect(
