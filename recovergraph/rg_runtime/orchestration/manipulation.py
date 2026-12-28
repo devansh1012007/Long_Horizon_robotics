@@ -99,6 +99,8 @@ class ManipulationTaskManager:
         start_state_tolerance_rad: float = 0.035,
         max_trajectory_duration_s: float = 60.0,
         max_trajectory_points: int = 2001,
+        max_task_subgoals: int = 128,
+        max_task_edges: int = 256,
     ):
         for name, value in (
             ("verification_confidence", verification_confidence),
@@ -112,6 +114,9 @@ class ManipulationTaskManager:
             raise ValueError("verification_confidence must be in [0.5, 1]")
         if max_trajectory_points < 2:
             raise ValueError("max_trajectory_points must be at least 2")
+        if (isinstance(max_task_subgoals, bool) or max_task_subgoals < 1
+                or isinstance(max_task_edges, bool) or max_task_edges < 0):
+            raise ValueError("task graph size limits are invalid")
         self.runtime = runtime
         self.perception = perception
         self.perception_lock = perception_lock or threading.RLock()
@@ -120,6 +125,8 @@ class ManipulationTaskManager:
         self.start_state_tolerance_rad = start_state_tolerance_rad
         self.max_trajectory_duration_s = max_trajectory_duration_s
         self.max_trajectory_points = max_trajectory_points
+        self.max_task_subgoals = max_task_subgoals
+        self.max_task_edges = max_task_edges
         self._runs: dict[str, TaskRun] = {}
         self._lock = threading.RLock()
         self._stop_generation = 0
@@ -366,6 +373,13 @@ class ManipulationTaskManager:
             raise ManipulationTaskError("step_plans must be an object")
         try:
             raw_subgoals = graph_data.get("subgoals", [])
+            raw_edges = graph_data.get("depends_on", [])
+            if not isinstance(raw_subgoals, list) or len(raw_subgoals) > self.max_task_subgoals:
+                raise ManipulationTaskError(
+                    f"task graph must contain at most {self.max_task_subgoals} subgoals")
+            if not isinstance(raw_edges, list) or len(raw_edges) > self.max_task_edges:
+                raise ManipulationTaskError(
+                    f"task graph must contain at most {self.max_task_edges} dependency edges")
             ids = [item.get("id") for item in raw_subgoals if isinstance(item, dict)]
             if len(ids) != len(raw_subgoals) or len(set(ids)) != len(ids):
                 raise ManipulationTaskError("task graph subgoal IDs must be unique")
