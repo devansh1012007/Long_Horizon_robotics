@@ -320,7 +320,8 @@ class TestArticulatedSafetySupervisor:
         assert {collision["link_a"], collision["link_b"]} == {
             "base", "link2"
         }
-        assert collision["sample_t"] == pytest.approx(0.5, abs=0.02)
+        # Bounding spheres first touch before their centers coincide at t=0.5.
+        assert collision["sample_t"] == pytest.approx(0.42, abs=0.02)
 
     def test_mesh_collision_model_fails_closed(self):
         traj = plan_move(ZERO, ZERO)
