@@ -144,7 +144,11 @@ def sampled_trajectory_waypoints(
     """Densify a piecewise-linear trajectory for continuous-path inspection."""
     if not math.isfinite(max_interval_s) or max_interval_s <= 0:
         raise ValueError("max_interval_s must be finite and positive")
-    if isinstance(max_samples, bool) or not isinstance(max_samples, int) or max_samples < 1:
+    if (
+        isinstance(max_samples, bool)
+        or not isinstance(max_samples, int)
+        or max_samples < 1
+    ):
         raise ValueError("max_samples must be a positive integer")
 
     times = trajectory.times
