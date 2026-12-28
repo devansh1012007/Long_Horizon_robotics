@@ -1,8 +1,8 @@
 """Conservative self- and scene-collision checks for URDF link geometry.
 
-URDF spheres, cylinders and boxes are represented by enclosing spheres. This
-is deliberately conservative: it may reject a safe path, but it must not
-claim that an unsupported mesh or incomplete model was checked.
+URDF spheres, cylinders, boxes and resolved mesh assets are represented by
+enclosing spheres. This is deliberately conservative: it may reject a safe
+path, but unresolved meshes and incomplete models must never be skipped.
 """
 from __future__ import annotations
 
