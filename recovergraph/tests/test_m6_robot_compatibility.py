@@ -393,6 +393,36 @@ class TestRos2ControlAdapter:
         with pytest.raises(RuntimeError, match="complete feedback"):
             adapter.connect(profile)
 
+    def test_out_of_profile_gripper_feedback_faults_until_a_valid_sample_arrives(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            names = list(transport.positions)
+            positions = [transport.positions[name] for name in names]
+            velocities = [0.0] * len(names)
+            gripper_index = names.index(profile.communication.gripper_joint)
+            positions[gripper_index] = profile.gripper.max_width + 0.01
+
+            transport.callbacks["joint"](names, positions, velocities)
+            invalid_state = adapter.get_robot_state()
+            assert invalid_state.fault_active is True
+            assert "gripper joint feedback is outside profile width limits" in invalid_state.fault_reason
+
+            positions[gripper_index] = (
+                profile.gripper.min_width + profile.gripper.max_width
+            ) / 2.0
+            transport.callbacks["joint"](names, positions, velocities)
+            recovered_state = adapter.get_robot_state()
+
+            assert recovered_state.fault_active is False
+            assert recovered_state.gripper.measured_width == pytest.approx(
+                (profile.gripper.min_width + profile.gripper.max_width) / 2.0
+            )
+        finally:
+            adapter.disconnect()
+
     def test_missing_e_stop_monitor_does_not_claim_physical_estop_capability(self):
         data = load_profile(ROS2_PROFILE).to_dict()
         data["communication"]["estop_topic"] = None
