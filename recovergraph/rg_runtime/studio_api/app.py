@@ -180,6 +180,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     detail="another operator holds the control lease; ask them to release it before disconnecting",
                 )
             handle.disconnecting = True
+            if handle.active_motion_cancel_event is not None:
+                handle.active_motion_cancel_event.set()
             if handle.manipulation_manager is not None:
                 handle.manipulation_manager.request_stop()
             if lease is not None:
