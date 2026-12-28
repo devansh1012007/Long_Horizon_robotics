@@ -460,9 +460,12 @@ class TestActuatorOutputMappers:
         elbow = registry.encode(profile, "elbow_joint", 0.75)
 
         assert registry.registered() == ["servo_pwm"]
-        assert (base.channel, base.position_value) == (0, pytest.approx(2000.0))
-        assert (shoulder.channel, shoulder.position_value) == (1, pytest.approx(1950.0))
-        assert (elbow.channel, elbow.position_value) == (2, pytest.approx(1900.0))
+        assert base.channel == 0
+        assert base.position_value == pytest.approx(2000.0)
+        assert shoulder.channel == 1
+        assert shoulder.position_value == pytest.approx(1950.0)
+        assert elbow.channel == 2
+        assert elbow.position_value == pytest.approx(1900.0)
 
     def test_missing_channel_calibration_does_not_reuse_another_channels_mapper(self):
         profile = load_profile()
