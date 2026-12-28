@@ -398,6 +398,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             )
             with handle.lock:
                 handle.last_safety_verdict = result.safety_verdict
+                if runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
             return {
                 "accepted": True,
                 "execution_id": result.execution_id,
@@ -411,6 +414,9 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             raise
         except Exception as exc:
             with handle.lock:
+                if runtime.state_machine.state.value != "armed":
+                    if handle.armed_session_id == payload.session_id:
+                        handle.armed_session_id = None
                 handle.last_safety_verdict = {
                     "accepted": False,
                     "reason": str(exc),
