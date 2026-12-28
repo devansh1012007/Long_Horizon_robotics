@@ -63,9 +63,14 @@ class MeshResourceResolver:
                     raise MeshResourceError("package names must be non-empty strings")
                 if package in self.package_dirs:
                     raise MeshResourceError(f"duplicate package mapping {package!r}")
-                self.package_dirs[package] = self._directory(
+                resolved_directory = self._directory(
                     directory, f"package directory {package!r}"
                 )
+                if resolved_directory is None:
+                    raise MeshResourceError(
+                        f"package directory {package!r} must be a valid directory path"
+                    )
+                self.package_dirs[package] = resolved_directory
 
     @staticmethod
     def _directory(value: str | Path | None, label: str) -> Path | None:
