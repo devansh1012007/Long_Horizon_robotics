@@ -266,6 +266,52 @@ class TestProfileInterchangeAndValidation:
         with pytest.raises(RobotProfileError, match="safety requirements must be booleans"):
             RobotProfile.from_yaml_string(yaml_source)
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("version", True),
+            ("version", "1"),
+            ("calibration_version", False),
+            ("calibration_version", "0"),
+            ("safety.maximum_command_age_ms", True),
+            ("safety.maximum_command_age_ms", "500"),
+            ("safety.maximum_command_age_ms", 500.5),
+            ("actuators.0.min_position", True),
+            ("actuators.0.max_position", "1.2"),
+            ("actuators.0.max_velocity", False),
+            ("gripper.min_width", True),
+            ("gripper.max_width", "0.08"),
+            ("workspace.min.0", False),
+        ],
+    )
+    def test_profile_import_rejects_coerced_numeric_fields(self, field, value):
+        data = load_profile().to_dict()
+        parts = field.split(".")
+        target = data
+        for part in parts[:-1]:
+            target = target[int(part)] if isinstance(target, list) else target[part]
+        key = parts[-1]
+        if isinstance(target, list):
+            target[int(key)] = value
+        else:
+            target[key] = value
+
+        with pytest.raises(RobotProfileError):
+            RobotProfile.from_dict(data)
+
+    def test_profile_integer_fields_accept_only_real_integers(self):
+        profile = load_profile()
+        data = profile.to_dict()
+        data["version"] = 2
+        data["calibration_version"] = 3
+        data["safety"]["maximum_command_age_ms"] = 750
+
+        restored = RobotProfile.from_dict(data)
+
+        assert restored.version == 2
+        assert restored.calibration_version == 3
+        assert restored.safety.maximum_command_age_ms == 750
+
     def test_ros2_profile_requires_absolute_graph_names(self):
         data = load_profile(ROS2_PROFILE).to_dict()
         data["communication"]["joint_state_topic"] = "joint_states"
