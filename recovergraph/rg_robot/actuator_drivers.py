@@ -92,12 +92,19 @@ class ServoPwmMapper:
     pulse_min_us: float
     pulse_max_us: float
     actuator_type: str = "servo_pwm"
+    direction: int = 1
 
     def __post_init__(self):
         minimum = _finite_number(self.pulse_min_us, "pulse_min_us")
         maximum = _finite_number(self.pulse_max_us, "pulse_max_us")
         if minimum <= 0 or maximum <= minimum:
             raise ActuatorMappingError("PWM calibration requires 0 < pulse_min_us < pulse_max_us")
+        if (
+            isinstance(self.direction, bool)
+            or not isinstance(self.direction, int)
+            or self.direction not in {-1, 1}
+        ):
+            raise ActuatorMappingError("PWM direction must be the integer -1 or 1")
 
     def encode(self, actuator, position_rad, velocity_rad_s=None) -> ActuatorSignal:
         position, velocity = _validate_target(actuator, position_rad, velocity_rad_s)
@@ -108,6 +115,8 @@ class ServoPwmMapper:
             raise ActuatorMappingError(f"{actuator.joint}: PWM channel is not configured")
         ratio = (position - actuator.min_position) / (
             actuator.max_position - actuator.min_position)
+        if self.direction < 0:
+            ratio = 1.0 - ratio
         pulse = self.pulse_min_us + ratio * (
             self.pulse_max_us - self.pulse_min_us)
         return ActuatorSignal(
@@ -304,7 +313,7 @@ class ActuatorDriverRegistry:
 
 def default_actuator_driver_registry(
     *,
-    pwm_calibration: dict[int, tuple[float, float]] | None = None,
+    pwm_calibration: dict[int, tuple[float, float] | tuple[float, float, int]] | None = None,
     smart_servo_calibration: dict[int, tuple[int, int, int]] | None = None,
     step_dir_calibration: dict[int, tuple[int, int, int, int]] | None = None,
 ) -> ActuatorDriverRegistry:
@@ -314,8 +323,20 @@ def default_actuator_driver_registry(
     registered for channels whose calibration has been supplied.
     """
     registry = ActuatorDriverRegistry()
-    for channel, (minimum, maximum) in (pwm_calibration or {}).items():
-        registry.register(ServoPwmMapper(minimum, maximum), channel=channel)
+    for channel, calibration in (pwm_calibration or {}).items():
+        if len(calibration) == 2:
+            minimum, maximum = calibration
+            direction = 1
+        elif len(calibration) == 3:
+            minimum, maximum, direction = calibration
+        else:
+            raise ActuatorMappingError(
+                "PWM channel calibration must contain min/max pulse and optional direction"
+            )
+        registry.register(
+            ServoPwmMapper(minimum, maximum, direction=direction),
+            channel=channel,
+        )
     for channel, (ticks, zero, direction) in (smart_servo_calibration or {}).items():
         registry.register(SmartServoTickMapper(ticks, zero, direction), channel=channel)
     for channel, (steps, microsteps, zero, direction) in (step_dir_calibration or {}).items():
