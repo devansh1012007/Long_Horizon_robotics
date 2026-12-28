@@ -32,6 +32,7 @@ from rg_robot.interfaces.robot_adapter import (
     RobotState,
     StopMode,
     TelemetrySample,
+    UnsupportedCapabilityError,
 )
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
@@ -524,7 +525,7 @@ class TestRos2ControlAdapter:
 
             assert capabilities.gripper is False
             assert state.gripper.state == "unknown"
-            with pytest.raises(Exception):
+            with pytest.raises(UnsupportedCapabilityError):
                 adapter.command_gripper(GripperCommand(open=False))
             assert transport.action_calls == []
         finally:
