@@ -1267,7 +1267,11 @@ class ManipulationTaskManager:
             for invariant in invariant_violations:
                 corrupted.append(self._invariant_predicate(invariant))
             stale, _final_corrupted = run.graph.mark_stale(corrupted)
-            stale_steps = sorted(stale)
+            stale_steps = set(stale)
+            for invariant in invariant_violations:
+                source_id = run.invariant_sources[invariant]
+                stale_steps.add(source_id)
+            stale_steps = sorted(stale_steps)
             for stale_id in stale_steps:
                 # Previously verified downstream effects become uncertain
                 # too when an upstream fact they depend on is corrupted.
