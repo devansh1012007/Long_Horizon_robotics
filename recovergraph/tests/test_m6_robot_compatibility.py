@@ -382,7 +382,7 @@ class TestRos2ControlAdapter:
 
 
 class TestRos2TransportStopRace:
-    def test_stop_during_goal_acceptance_cancels_goal_before_execution(self, monkeypatch):
+    def test_stop_during_goal_acceptance_cancels_goal_as_soon_as_accepted(self, monkeypatch):
         from rg_robot.adapters.ros2.rclpy_transport import RclpyRos2Transport
 
         class PendingFuture:
