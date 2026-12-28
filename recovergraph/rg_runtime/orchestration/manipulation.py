@@ -525,13 +525,34 @@ class ManipulationTaskManager:
         invariant_sources: dict[str, str] = {}
         for invariant in graph.invariants:
             predicate = self._invariant_predicate(invariant)
-            producers = [
-                sid for sid, subgoal in graph.subgoals.items()
-                if predicate in subgoal.eff
-            ]
+            head, args = pred_parts(predicate)
+            producers = []
+            for sid, subgoal in graph.subgoals.items():
+                if predicate not in subgoal.eff:
+                    continue
+                expected = plans_data[sid].get("expected_effect", {})
+                expected_predicate = (
+                    expected.get("predicate") if isinstance(expected, dict) else None
+                )
+                if head in {"holding", "in", "on"}:
+                    if subgoal.args.get("obj") != args[0]:
+                        continue
+                    if head == "holding" and (
+                        subgoal.skill != "pick" or expected_predicate != "object_lifted"
+                    ):
+                        continue
+                    if head in {"in", "on"} and expected_predicate != "object_at_pose":
+                        continue
+                if head == "gripper_empty" and (
+                    subgoal.skill != "place"
+                    or expected_predicate != "object_at_pose"
+                    or plans_data[sid].get("gripper_command", {}).get("open") is not True
+                ):
+                    continue
+                producers.append(sid)
             if not producers:
                 raise ManipulationTaskError(
-                    f"task invariant {invariant!r} has no subgoal effect that establishes it")
+                    f"task invariant {invariant!r} has no matching subgoal effect and verified camera/gripper producer")
             invariant_sources[invariant] = producers[0]
         try:
             plans = {
