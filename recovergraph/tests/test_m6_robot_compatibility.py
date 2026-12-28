@@ -1268,6 +1268,23 @@ class TestCompatibilityReports:
             assert graph["subgoals"][0]["args"]["obj"] == "red_cube"
 
 
+class TestAdapterEnvironmentProvenance:
+    def test_ros2_vendor_and_simulation_environment_labels_are_read_only(self):
+        ros2 = Ros2Adapter(FakeRos2Transport())
+        vendor = VendorSdkAdapter(FakeVendorDriver())
+        simulation = default_registry().create("kinematic_sim")
+
+        for adapter, expected in (
+            (ros2, "hardware"),
+            (vendor, "hardware"),
+            (simulation, "kinematic_simulation"),
+        ):
+            assert adapter.environment == expected
+            with pytest.raises(AttributeError):
+                adapter.environment = "kinematic_simulation"
+            assert adapter.environment == expected
+
+
 class TestAdapterRegistryM6:
     def test_ros2_and_vendor_factories_are_registered_lazily(self):
         registry = default_registry()
