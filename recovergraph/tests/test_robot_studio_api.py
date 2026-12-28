@@ -719,10 +719,16 @@ def make_pick_task_payload(*, recovery_trajectories=None):
         "times": [0.0, 1.0],
         "positions": [[0.0], [0.1]],
     }
+    lift_trajectory = {
+        "joint_names": ["joint_1"],
+        "times": [0.0, 1.0],
+        "positions": [[0.1], [0.2]],
+    }
     plan = {
         "skill": "pick",
         "trajectory": trajectory,
         "gripper_command": {"open": False},
+        "post_gripper_trajectory": lift_trajectory,
         "expected_effect": {
             "object_id": "red-0",
             "predicate": "object_lifted",
@@ -754,6 +760,7 @@ class TestVerifiedManipulationTasks:
     def test_task_advances_only_after_fresh_persisted_effect_verification(self, tmp_path):
         client, adapter, registry, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.02, record_id="obs-grasped"),
             FakePersistedObservation(z=0.09, record_id="obs-after"),
         ], tmp_path)
         created = client.post(
@@ -775,7 +782,7 @@ class TestVerifiedManipulationTasks:
         step = executed.json()["steps"][0]
         assert step["status"] == "verified"
         assert step["last_outcome"]["observation_record_id"] == "obs-after"
-        assert adapter.commands and len(adapter.commands) == 1
+        assert adapter.commands and len(adapter.commands) == 2
         assert len(adapter.gripper_commands) == 1
         assert adapter.gripper_state == "closed"
 
@@ -801,6 +808,7 @@ class TestVerifiedManipulationTasks:
         }
         client, adapter, _, session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.02, record_id="obs-grasped"),
             FakePersistedObservation(z=0.02, record_id="obs-failed"),
         ], tmp_path)
         payload = make_pick_task_payload(recovery_trajectories={
@@ -826,7 +834,7 @@ class TestVerifiedManipulationTasks:
         assert step["status"] == "recovery_required"
         assert step["last_outcome"]["verified"] is False
         assert step["last_outcome"]["recovery_decision"]["chosen"]
-        assert len(adapter.commands) == 1, "failed effects must not auto-retry"
+        assert len(adapter.commands) == 2, "approach/lift should each execute once; no retry is allowed"
         assert len(adapter.gripper_commands) == 1, "gripper action must not auto-retry"
 
         denied = client.post(
