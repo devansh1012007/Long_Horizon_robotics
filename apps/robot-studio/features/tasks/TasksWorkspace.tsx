@@ -457,14 +457,17 @@ export function TasksWorkspace({
                     <div className="mt-2 flex flex-wrap gap-2">
                       {task.invariants.map((invariant) => {
                         const active = task.active_invariants.includes(invariant);
+                        const violated = task.violated_invariants.includes(invariant);
                         return (
                           <span
                             key={invariant}
-                            className={active
-                              ? "rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9px] text-emerald-200"
-                              : "rounded-full border border-slate-700 bg-slate-900 px-2 py-1 text-[9px] text-slate-400"}
+                            className={violated
+                              ? "rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[9px] text-rose-200"
+                              : active
+                                ? "rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9px] text-emerald-200"
+                                : "rounded-full border border-slate-700 bg-slate-900 px-2 py-1 text-[9px] text-slate-400"}
                           >
-                            {active ? "ACTIVE · " : "PENDING · "}{invariant}
+                            {violated ? "BROKEN · " : active ? "ACTIVE · " : "PENDING · "}{invariant}
                           </span>
                         );
                       })}
