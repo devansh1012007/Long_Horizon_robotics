@@ -232,5 +232,7 @@ export type ManipulationTask = {
   verified_steps: string[];
   stale_steps: string[];
   last_failure: Record<string, unknown> | null;
+  invariants: string[];
+  active_invariants: string[];
   task_graph?: Record<string, unknown>;
 };
