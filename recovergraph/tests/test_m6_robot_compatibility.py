@@ -844,6 +844,28 @@ class TestVendorSdkAdapter:
         assert driver.stop_modes == [StopMode.HOLD]
         adapter.disconnect()
 
+    def test_vendor_joint_fault_is_promoted_to_robot_level_fault(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original = driver.get_robot_state
+
+        def state_with_joint_alarm():
+            state = original()
+            state.joints[0].fault = True
+            state.fault_active = False
+            state.fault_reason = None
+            return state
+
+        driver.get_robot_state = state_with_joint_alarm
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        try:
+            state = adapter.get_robot_state()
+            assert state.fault_active is True
+            assert state.fault_reason == "vendor joint fault active: " + state.joints[-1].name
+        finally:
+            adapter.disconnect()
+
     def test_vendor_namespace_is_accepted_by_local_runtime(self):
         profile = vendor_profile()
         driver = FakeVendorDriver()
