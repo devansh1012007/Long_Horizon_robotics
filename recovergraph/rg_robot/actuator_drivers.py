@@ -126,12 +126,24 @@ class SmartServoTickMapper:
     actuator_type: str = "smart_servo"
 
     def __post_init__(self):
-        if isinstance(self.ticks_per_revolution, bool) or self.ticks_per_revolution <= 0:
+        if (
+            isinstance(self.ticks_per_revolution, bool)
+            or not isinstance(self.ticks_per_revolution, int)
+            or self.ticks_per_revolution <= 0
+        ):
             raise ActuatorMappingError("ticks_per_revolution must be a positive integer")
-        if isinstance(self.zero_tick, bool) or not 0 <= self.zero_tick <= self.ticks_per_revolution:
-            raise ActuatorMappingError("zero_tick must lie within the encoder range")
-        if self.direction not in {-1, 1}:
-            raise ActuatorMappingError("direction must be -1 or 1")
+        if (
+            isinstance(self.zero_tick, bool)
+            or not isinstance(self.zero_tick, int)
+            or not 0 <= self.zero_tick <= self.ticks_per_revolution
+        ):
+            raise ActuatorMappingError("zero_tick must be an integer within the encoder range")
+        if (
+            isinstance(self.direction, bool)
+            or not isinstance(self.direction, int)
+            or self.direction not in {-1, 1}
+        ):
+            raise ActuatorMappingError("direction must be the integer -1 or 1")
 
     def encode(self, actuator, position_rad, velocity_rad_s=None) -> ActuatorSignal:
         position, velocity = _validate_target(actuator, position_rad, velocity_rad_s)
@@ -170,14 +182,26 @@ class StepDirectionMapper:
     actuator_type: str = "step_dir"
 
     def __post_init__(self):
-        if isinstance(self.steps_per_revolution, bool) or self.steps_per_revolution <= 0:
+        if (
+            isinstance(self.steps_per_revolution, bool)
+            or not isinstance(self.steps_per_revolution, int)
+            or self.steps_per_revolution <= 0
+        ):
             raise ActuatorMappingError("steps_per_revolution must be a positive integer")
-        if isinstance(self.microsteps, bool) or self.microsteps <= 0:
+        if (
+            isinstance(self.microsteps, bool)
+            or not isinstance(self.microsteps, int)
+            or self.microsteps <= 0
+        ):
             raise ActuatorMappingError("microsteps must be a positive integer")
         if isinstance(self.zero_step, bool) or not isinstance(self.zero_step, int):
             raise ActuatorMappingError("zero_step must be an integer")
-        if self.direction not in {-1, 1}:
-            raise ActuatorMappingError("direction must be -1 or 1")
+        if (
+            isinstance(self.direction, bool)
+            or not isinstance(self.direction, int)
+            or self.direction not in {-1, 1}
+        ):
+            raise ActuatorMappingError("direction must be the integer -1 or 1")
 
     def encode(self, actuator, position_rad, velocity_rad_s=None) -> ActuatorSignal:
         position, velocity = _validate_target(actuator, position_rad, velocity_rad_s)
@@ -207,18 +231,39 @@ class StepDirectionMapper:
 
 
 class ActuatorDriverRegistry:
-    """Explicit mapping from profile actuator type to a calibrated mapper."""
+    """Resolve calibrated output mappers by actuator type and optional channel.
+
+    A type-wide mapper remains supported for shared calibration. When physical
+    channels have different commissioning values, channel-specific mappers
+    take precedence and never fall back to another channel's calibration.
+    """
 
     def __init__(self):
         self._mappers: dict[str, ActuatorOutputMapper] = {}
+        self._channel_mappers: dict[tuple[str, int], ActuatorOutputMapper] = {}
 
-    def register(self, mapper: ActuatorOutputMapper) -> None:
-        key = mapper.actuator_type
-        if not isinstance(key, str) or not key.strip():
+    def register(
+        self,
+        mapper: ActuatorOutputMapper,
+        *,
+        channel: int | None = None,
+    ) -> None:
+        actuator_type = mapper.actuator_type
+        if not isinstance(actuator_type, str) or not actuator_type.strip():
             raise ValueError("actuator mapper type must be non-empty")
-        if key in self._mappers:
-            raise ValueError(f"actuator mapper {key!r} is already registered")
-        self._mappers[key] = mapper
+        if channel is None:
+            if actuator_type in self._mappers:
+                raise ValueError(f"actuator mapper {actuator_type!r} is already registered")
+            self._mappers[actuator_type] = mapper
+            return
+        if isinstance(channel, bool) or not isinstance(channel, int) or channel < 0:
+            raise ValueError("actuator mapper channel must be a non-negative integer")
+        key = (actuator_type, channel)
+        if key in self._channel_mappers:
+            raise ValueError(
+                f"actuator mapper {actuator_type!r} for channel {channel} is already registered"
+            )
+        self._channel_mappers[key] = mapper
 
     def encode(
         self,
@@ -230,14 +275,26 @@ class ActuatorDriverRegistry:
         actuator = profile.actuator(joint)
         if actuator is None:
             raise ActuatorMappingError(f"joint {joint!r} has no actuator specification")
-        mapper = self._mappers.get(actuator.type)
+        mapper = None
+        if actuator.channel is not None:
+            mapper = self._channel_mappers.get((actuator.type, actuator.channel))
         if mapper is None:
+            mapper = self._mappers.get(actuator.type)
+        if mapper is None:
+            channel_note = (
+                f" on channel {actuator.channel}" if actuator.channel is not None else ""
+            )
             raise ActuatorMappingError(
-                f"no low-level output mapper registered for actuator type {actuator.type!r}")
+                f"no low-level output mapper registered for actuator type "
+                f"{actuator.type!r}{channel_note}"
+            )
         return mapper.encode(actuator, position_rad, velocity_rad_s)
 
     def registered(self) -> list[str]:
-        return sorted(self._mappers)
+        return sorted(
+            set(self._mappers)
+            | {actuator_type for actuator_type, _ in self._channel_mappers}
+        )
 
 
 def default_actuator_driver_registry(
@@ -253,9 +310,12 @@ def default_actuator_driver_registry(
     """
     registry = ActuatorDriverRegistry()
     for channel, (minimum, maximum) in (pwm_calibration or {}).items():
-        registry.register(ServoPwmMapper(minimum, maximum))
+        registry.register(ServoPwmMapper(minimum, maximum), channel=channel)
     for channel, (ticks, zero, direction) in (smart_servo_calibration or {}).items():
-        registry.register(SmartServoTickMapper(ticks, zero, direction))
+        registry.register(SmartServoTickMapper(ticks, zero, direction), channel=channel)
     for channel, (steps, microsteps, zero, direction) in (step_dir_calibration or {}).items():
-        registry.register(StepDirectionMapper(steps, microsteps, zero, direction))
+        registry.register(
+            StepDirectionMapper(steps, microsteps, zero, direction),
+            channel=channel,
+        )
     return registry
