@@ -605,12 +605,17 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a manipulation step is active")
         try:
             return handle.manipulation_manager.revalidate_step(
                 operator, task_id, step_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
-        except (RuntimeError, ValueError, TypeError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/robots/{robot_id}/camera")
