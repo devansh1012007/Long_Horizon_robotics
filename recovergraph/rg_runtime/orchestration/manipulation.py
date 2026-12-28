@@ -1027,8 +1027,12 @@ class ManipulationTaskManager:
                     )
                     if invariant_violations:
                         run.violated_invariants.update(invariant_violations)
+                        stale_descendants = set()
                         for invariant in invariant_violations:
+                            predicate = self._invariant_predicate(invariant)
                             source_id = run.invariant_sources[invariant]
+                            descendants, _ = run.graph.mark_stale([predicate])
+                            stale_descendants.update(descendants)
                             source_state = run.steps[source_id]
                             source_state.status = "recovery_required"
                             source_state.last_outcome = {
@@ -1046,13 +1050,16 @@ class ManipulationTaskManager:
                                 source_state.last_outcome,
                                 None,
                                 None,
-                                [],
+                                sorted(descendants),
                                 "active_task_invariant_violated_before_next_step",
                             )
+                        for stale_id in stale_descendants:
+                            run.steps[stale_id].status = "stale"
                         run.status = "recovery_required"
                         run.last_failure = {
                             "step_id": step_id,
                             "invariant_violations": invariant_violations,
+                            "stale_steps": sorted(stale_descendants),
                         }
                         return self._snapshot(run)
                     self._check_preconditions(run.graph.subgoal(step_id), pre)
