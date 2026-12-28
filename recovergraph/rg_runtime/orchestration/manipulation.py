@@ -689,6 +689,7 @@ class ManipulationTaskManager:
             if raw_gripper is not None and isinstance(raw_gripper.state, str)
             else None
         )
+        scene_facts = self._invariant_facts(observation, gripper_state)
         for predicate in subgoal.pre:
             if predicate == "gripper_empty":
                 if gripper_state not in {"open", "empty"}:
@@ -725,17 +726,14 @@ class ManipulationTaskManager:
                         f"precondition reachable({object_class}) is outside the configured workspace")
                 continue
             if head == "holding":
-                held_track = False
-                for track in candidates:
-                    position = np.asarray(track.position, dtype=float)
-                    if (position.shape == (3,) and np.all(np.isfinite(position))
-                            and float(position[2]) >= 0.05):
-                        held_track = True
-                        break
-                held = gripper_state in {"holding", "closed"} and held_track
-                if not held:
+                if predicate not in scene_facts:
                     raise ManipulationTaskError(
                         f"precondition holding({object_class}) is not confirmed by gripper and camera")
+                continue
+            if head in {"in", "on"} and len(args) == 2:
+                if predicate not in scene_facts:
+                    raise ManipulationTaskError(
+                        f"precondition {predicate} is not confirmed by current 3D camera tracks")
                 continue
             raise ManipulationTaskError(
                 f"unsupported task precondition {predicate!r}; no motion is authorized")
