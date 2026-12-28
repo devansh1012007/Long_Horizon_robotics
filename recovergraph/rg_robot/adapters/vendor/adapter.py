@@ -37,14 +37,16 @@ class VendorSdkAdapter(RobotAdapter):
     """Enforce the same RecoverGraph contract around a vendor SDK driver."""
 
     adapter_name = "vendor_sdk"
-    environment = "hardware"
-
     def __init__(self, driver: VendorSdkDriver):
         if not isinstance(driver, VendorSdkDriver):
             raise TypeError("driver must implement VendorSdkDriver")
         self._driver = driver
         self._profile: RobotProfile | None = None
         self._capabilities: RobotCapabilities | None = None
+
+    @property
+    def environment(self) -> str:
+        return "hardware"
 
     def connect(self, profile: RobotProfile) -> None:
         if self._profile is not None:
