@@ -356,7 +356,7 @@ Verified workflows: [push run #366](https://github.com/devansh1012007/Long_Horiz
 
 ## Milestone 11 — URDF link-level self-collision
 
-Stacked on `phase/m11-urdf-self-collision`, based on the M10 implementation
+Merged as PR #22 from `phase/m11-urdf-self-collision`, based on the M10 implementation
 head `673a702281ec24924371e54e32c028c684ff3ece`.
 
 - [x] Preserve per-link URDF collision primitives and collision-frame origins for the selected base-to-tool chain.
@@ -367,8 +367,10 @@ head `673a702281ec24924371e54e32c028c684ff3ece`.
 - [x] Fail closed when a configured collision model is partial or contains unsupported mesh geometry; require collision geometry by default.
 - [x] Keep legacy no-geometry test fixtures explicit through `require_collision_geometry=False`; verdict remains marked `not_evaluated`.
 - [x] Add unit and supervisor integration tests for geometry parsing, transforms, collision pairs, path sampling and fail-closed behavior.
-- [ ] Run full M11 Python/RecoverGraph, dashboard, firmware and container CI on the stacked branch and its PR.
+- [x] Run full M11 Python/RecoverGraph, dashboard, firmware and container CI on both push and PR heads; all four jobs passed in [push run #408](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52326384289) and [PR run #409](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52326391441).
 - [ ] Validate collision geometry against an actual arm, tool and payload; physical validation has not been performed.
+
+Merged commit: `efd5ec39d8da59ab3c672244025d39b89313c95f` (2026-12-28).
 
 ### M11 safety boundary
 
