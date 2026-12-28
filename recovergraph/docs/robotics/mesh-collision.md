@@ -7,23 +7,23 @@ RecoverGraph can resolve local STL and OBJ assets used by URDF <collision> eleme
 Mesh loading is deliberately local-only. RecoverGraph does not download resources, search the host filesystem, or infer ROS package locations.
 
 - For a URDF supplied as a filesystem path, a relative mesh filename is resolved beneath the URDF file's directory.
-- For URDF XML supplied as a string, relative filenames require an explicit \`mesh_resource_root\`.
-- A \`package://package_name/path/to/mesh.obj\` URI requires an explicit \`package_dirs\` entry for that package.
-- Absolute paths and \`file://\` URIs are accepted only when the resolved file remains beneath an allow-listed root.
+- For URDF XML supplied as a string, relative filenames require an explicit `mesh_resource_root`.
+- A `package://package_name/path/to/mesh.obj` URI requires an explicit `package_dirs` entry for that package.
+- Absolute paths and `file://` URIs are accepted only when the resolved file remains beneath an allow-listed root.
 - Symlinks are resolved before the root check. A symlink that escapes the configured root is rejected.
-- Network URI schemes, remote file hosts, query strings, fragments and formats other than \`.obj\` and \`.stl\` are rejected.
+- Network URI schemes, remote file hosts, query strings, fragments and formats other than `.obj` and `.stl` are rejected.
 
 Example using a URDF file:
 
-\`\`\`python
+```python
 from rg_robot.kinematics import load_chain
 
 chain = load_chain("robot_description/urdf/arm.urdf", "base_link", "tool0")
-\`\`\`
+```
 
 Example using an XML string with an explicit root and package mapping:
 
-\`\`\`python
+```python
 from rg_robot.kinematics import load_chain
 
 chain = load_chain(
@@ -35,13 +35,13 @@ chain = load_chain(
         "my_arm_description": "/opt/ros_ws/src/my_arm_description",
     },
 )
-\`\`\`
+```
 
-\`parse_urdf\` accepts the same resource options when callers need the parsed joint list rather than a \`UrdfChain\`. XML-string input without a resolver retains mesh declarations as unresolved; the safety checker reports them as unsupported and blocks motion rather than treating them as clear.
+`parse_urdf` accepts the same resource options when callers need the parsed joint list rather than a `UrdfChain`. XML-string input without a resolver retains mesh declarations as unresolved; the safety checker reports them as unsupported and blocks motion rather than treating them as clear.
 
 ## Bounds and collision behavior
 
-The loader applies the URDF mesh \`scale\` to every vertex. It computes the axis-aligned bounding-box midpoint in mesh-local coordinates, then finds the maximum Euclidean distance from that midpoint to any scaled vertex. This produces a sphere that contains every vertex and therefore encloses the polygonal mesh. The local proxy centre is transformed by the URDF collision origin and link transform; it is not assumed to be at the collision origin.
+The loader applies the URDF mesh `scale` to every vertex. It computes the axis-aligned bounding-box midpoint in mesh-local coordinates, then finds the maximum Euclidean distance from that midpoint to any scaled vertex. This produces a sphere that contains every vertex and therefore encloses the polygonal mesh. The local proxy centre is transformed by the URDF collision origin and link transform; it is not assumed to be at the collision origin.
 
 Default resource limits are:
 
@@ -51,7 +51,7 @@ Default resource limits are:
 | Vertices | 1,000,000 |
 | Faces / triangles | 500,000 |
 
-Callers may lower or raise these limits through \`parse_urdf\` or \`load_chain\`. Values must be positive integers.
+Callers may lower or raise these limits through `parse_urdf` or `load_chain`. Values must be positive integers.
 
 The same conservative proxy is used by M11 self-collision and M12 scene-clearance checks. An unresolved, malformed, unsupported, oversized or out-of-root mesh is a URDF loading error when a resolver is configured. Without a resolver, the mesh remains unresolved and the safety supervisor fails closed.
 
