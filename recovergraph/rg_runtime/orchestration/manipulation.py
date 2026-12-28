@@ -450,21 +450,27 @@ class ManipulationTaskManager:
                             facts.add(f"in({object_class},{region_class})")
                         # on(obj, support) requires horizontal footprint
                         # overlap and bottom-to-top contact within 3 cm.
-                        horizontal_overlap = np.all(
+                        horizontal_supported = np.all(
                             np.abs(object_position[:2] - region_position[:2])
-                            <= object_half[:2] + region_half[:2] + 0.01
+                            + object_half[:2] <= region_half[:2] + 0.01
                         )
-                        vertical_gap = (
+                        vertical_gap = float(
                             object_position[2] - object_half[2]
                             - (region_position[2] + region_half[2])
                         )
-                        if horizontal_overlap and abs(float(vertical_gap)) <= 0.03:
+                        if horizontal_supported and -0.005 <= vertical_gap <= 0.03:
                             facts.add(f"on({object_class},{region_class})")
 
                 table_z = float(self.runtime.profile.workspace.min[2])
                 object_bottom = float(object_position[2] - object_half[2])
-                if (abs(object_bottom - table_z) <= 0.03
-                        and self.runtime.profile.workspace.contains(object_position)):
+                workspace_min = np.asarray(self.runtime.profile.workspace.min, dtype=float)
+                workspace_max = np.asarray(self.runtime.profile.workspace.max, dtype=float)
+                footprint_inside_workspace = bool(
+                    np.all(object_position - object_half >= workspace_min - 0.01)
+                    and np.all(object_position + object_half <= workspace_max + 0.01)
+                )
+                if (-0.005 <= object_bottom - table_z <= 0.03
+                        and footprint_inside_workspace):
                     facts.add(f"on({object_class},table)")
         return facts
 
