@@ -178,9 +178,24 @@ class ArticulatedSafetySupervisor:
         # only its joint-frame origin. The held object is attached to the tool
         # and is excluded from the external-obstacle list (§6.8).
         if self.kinematics is not None and scene is not None:
-            obstacles = [
-                item for item in scene.objects if item[0] != scene.held
-            ]
+            try:
+                scene_items = list(scene.objects)
+                if any(
+                    not isinstance(item, (tuple, list)) or len(item) != 3
+                    for item in scene_items
+                ):
+                    raise ValueError(
+                        "scene objects must be (name, position, radius) tuples"
+                    )
+                obstacles = [
+                    item for item in scene_items if item[0] != scene.held
+                ]
+            except (TypeError, ValueError) as exc:
+                violations.append({
+                    "check": "invalid_scene_collision_geometry",
+                    "detail": str(exc),
+                })
+                obstacles = []
             if obstacles:
                 for sample_time, positions in trajectory_samples:
                     try:
