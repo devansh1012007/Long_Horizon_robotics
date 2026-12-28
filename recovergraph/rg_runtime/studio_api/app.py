@@ -10,6 +10,7 @@ import base64
 import hmac
 import math
 import os
+import threading
 import time
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -293,10 +294,22 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if payload.direction not in (-1, 1):
             raise HTTPException(status_code=422, detail="direction must be -1 or +1")
         runtime = handle.runtime
+        cancel_event = threading.Event()
+
+        # Validate and reserve the one active jog under the short control
+        # lock. Never hold this lock while waiting for runtime execution:
+        # a task's per-segment lease callback and the stop endpoint need it.
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a verified manipulation step is active")
             require_lease(handle, operator, payload.session_id)
             if handle.armed_session_id != payload.session_id:
                 raise HTTPException(status_code=423, detail="explicitly arm the robot before jogging")
+            if (handle.active_motion_cancel_event is not None
+                    and not handle.active_motion_cancel_event.is_set()):
+                raise HTTPException(status_code=423, detail="another jog is already in progress")
             try:
                 runtime._require_connected()
                 runtime._require_fresh_telemetry()
@@ -359,18 +372,7 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     [0.0, payload.duration_s],
                     [current, target],
                 )
-                result = runtime.execute_joint_trajectory(
-                    trajectory, operator_id=operator, scene=scene)
-                handle.last_safety_verdict = result.safety_verdict
-                return {
-                    "accepted": True,
-                    "execution_id": result.execution_id,
-                    "environment": result.environment,
-                    "joint": payload.joint,
-                    "target_rad": target[index],
-                    "duration_s": payload.duration_s,
-                    "safety_verdict": result.safety_verdict,
-                }
+                handle.active_motion_cancel_event = cancel_event
             except HTTPException:
                 raise
             except Exception as exc:
@@ -383,6 +385,43 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "checked_at": time.time(),
                 }
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        try:
+            result = runtime.execute_joint_trajectory(
+                trajectory,
+                operator_id=operator,
+                scene=scene,
+                cancel_event=cancel_event,
+                motion_guard=lambda: require_lease(handle, operator, payload.session_id),
+            )
+            with handle.lock:
+                handle.last_safety_verdict = result.safety_verdict
+            return {
+                "accepted": True,
+                "execution_id": result.execution_id,
+                "environment": result.environment,
+                "joint": payload.joint,
+                "target_rad": target[index],
+                "duration_s": payload.duration_s,
+                "safety_verdict": result.safety_verdict,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            with handle.lock:
+                handle.last_safety_verdict = {
+                    "accepted": False,
+                    "reason": str(exc),
+                    "violations": [{"check": "runtime_rejection", "detail": str(exc)}],
+                    "checked_profile_version": runtime.profile.version,
+                    "checked_calibration_version": runtime.profile.calibration_version,
+                    "checked_at": time.time(),
+                }
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                if handle.active_motion_cancel_event is cancel_event:
+                    handle.active_motion_cancel_event = None
 
     @app.post("/api/v1/robots/{robot_id}/stop")
     def stop_robot(robot_id: str, payload: StopRequest,
