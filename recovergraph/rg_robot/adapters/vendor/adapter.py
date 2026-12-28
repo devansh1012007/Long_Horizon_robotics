@@ -43,6 +43,7 @@ class VendorSdkAdapter(RobotAdapter):
         self._driver = driver
         self._profile: RobotProfile | None = None
         self._capabilities: RobotCapabilities | None = None
+        self._cleanup_pending = False
 
     @property
     def environment(self) -> str:
@@ -77,30 +78,55 @@ class VendorSdkAdapter(RobotAdapter):
             self._profile = profile
             self._capabilities = capabilities
             self.get_robot_state()  # validate joint ordering and declared feedback
-        except Exception:
+        except Exception as connect_error:
             try:
                 self._driver.stop(StopMode.HOLD)
             except Exception:
                 pass
             try:
                 self._driver.disconnect()
-            except Exception:
-                pass
+            except Exception as cleanup_error:
+                # Keep enough state for LocalRobotRuntime.disconnect() to retry
+                # teardown. Hiding this failure would release the process-level
+                # ownership lock while a partially opened device may remain live.
+                self._profile = profile
+                self._capabilities = None
+                self._cleanup_pending = True
+                raise AdapterError(
+                    "vendor connect failed and transport teardown remains pending: "
+                    f"{cleanup_error}"
+                ) from cleanup_error
             self._profile = None
             self._capabilities = None
-            raise
+            self._cleanup_pending = False
+            raise connect_error
 
     def disconnect(self) -> None:
+        if self._cleanup_pending:
+            self._driver.disconnect()
+            self._cleanup_pending = False
+            self._profile = None
+            self._capabilities = None
+            return
         if self._profile is None:
             return
+
+        stop_error = None
         try:
             self.stop(StopMode.HOLD)
-        finally:
-            try:
-                self._driver.disconnect()
-            finally:
-                self._profile = None
-                self._capabilities = None
+        except Exception as exc:
+            stop_error = exc
+        try:
+            self._driver.disconnect()
+        except Exception:
+            self._cleanup_pending = True
+            raise
+        else:
+            self._profile = None
+            self._capabilities = None
+            self._cleanup_pending = False
+        if stop_error is not None:
+            raise stop_error
 
     def _require_connected(self) -> tuple[RobotProfile, RobotCapabilities]:
         if self._profile is None or self._capabilities is None:

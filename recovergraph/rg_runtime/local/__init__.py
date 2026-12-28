@@ -11,6 +11,11 @@ from .runtime import (
     RuntimeInterlockError,
     RuntimeStateError,
 )
+from .instance_lock import (
+    RuntimeInstanceLock,
+    RuntimeInstanceLockError,
+    default_runtime_instance_lock_path,
+)
 
 __all__ = [
     "CommissioningRecord",
@@ -20,4 +25,7 @@ __all__ = [
     "RuntimeExecutionResult",
     "RuntimeInterlockError",
     "RuntimeStateError",
+    "RuntimeInstanceLock",
+    "RuntimeInstanceLockError",
+    "default_runtime_instance_lock_path",
 ]

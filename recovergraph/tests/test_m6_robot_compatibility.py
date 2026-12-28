@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from dataclasses import FrozenInstanceError
 import threading
@@ -37,7 +38,7 @@ from rg_robot.interfaces.robot_adapter import (
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
 from rg_robot.trajectory.joint_trajectory import JointTrajectory, TrajectoryError
-from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError
+from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError, RuntimeStateError
 
 
 RECOVERGRAPH = Path(__file__).resolve().parents[1]
@@ -1548,3 +1549,245 @@ class TestActuatorOutputMappers:
     def test_encoder_and_stepper_calibration_integer_fields_are_strict(self, factory):
         with pytest.raises(ActuatorMappingError):
             factory()
+
+
+
+class TestExclusiveHardwareRuntimeOwnership:
+    def test_second_runtime_is_rejected_before_its_adapter_connects(self, tmp_path):
+        profile = vendor_profile()
+        lock_path = tmp_path / "arm-runtime.lock"
+        first_driver = FakeVendorDriver()
+        second_driver = FakeVendorDriver()
+        first_runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(first_driver),
+            instance_lock_path=lock_path,
+        )
+        second_runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(second_driver),
+            instance_lock_path=lock_path,
+        )
+
+        first = first_runtime.connect()
+        assert first["runtime_instance_lock"]["held"] is True
+        assert first["runtime_instance_lock"]["owner"]["pid"] == os.getpid()
+
+        with pytest.raises(
+            RuntimeInterlockError,
+            match="already has an active local runtime",
+        ):
+            second_runtime.connect()
+        assert second_driver.connected is False
+
+        first_runtime.disconnect()
+        second = second_runtime.connect()
+        assert second["runtime_instance_lock"]["held"] is True
+        second_runtime.disconnect()
+        assert first_driver.connected is False
+        assert second_driver.connected is False
+
+    def test_handshake_failure_releases_lock_after_adapter_cleanup(self, tmp_path):
+        profile = vendor_profile()
+        lock_path = tmp_path / "arm-runtime.lock"
+        bad_driver = FakeVendorDriver()
+
+        def wrong_device_capabilities():
+            return RobotCapabilities(
+                device_id="wrong-device",
+                adapter="vendor:mock-industrial",
+                actuator_count=len(profile.joint_order),
+                joint_control=True,
+                joint_feedback=True,
+            )
+
+        bad_driver.get_capabilities = wrong_device_capabilities
+        failed_runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(bad_driver),
+            instance_lock_path=lock_path,
+        )
+        with pytest.raises(RuntimeInterlockError, match="device ID"):
+            failed_runtime.connect()
+        assert bad_driver.connected is False
+
+        good_driver = FakeVendorDriver()
+        good_runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(good_driver),
+            instance_lock_path=lock_path,
+        )
+        good_runtime.connect()
+        try:
+            assert good_driver.connected is True
+        finally:
+            good_runtime.disconnect()
+
+
+
+
+    def test_disconnect_failure_retains_lock_until_teardown_is_confirmed(self, tmp_path):
+        profile = vendor_profile()
+        path = tmp_path / "teardown-runtime.lock"
+        driver = FakeVendorDriver()
+        runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(driver),
+            instance_lock_path=path,
+        )
+        runtime.connect()
+        original_disconnect = driver.disconnect
+
+        def failed_disconnect():
+            raise RuntimeError("transport teardown cannot be confirmed")
+
+        driver.disconnect = failed_disconnect
+        with pytest.raises(RuntimeError, match="teardown cannot be confirmed"):
+            runtime.disconnect()
+        assert runtime.instance_lock.held is True
+
+        competing_driver = FakeVendorDriver()
+        competing = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(competing_driver),
+            instance_lock_path=path,
+        )
+        with pytest.raises(RuntimeInterlockError, match="already has an active local runtime"):
+            competing.connect()
+        assert competing_driver.connected is False
+
+        driver.disconnect = original_disconnect
+        runtime.disconnect()
+        assert runtime.instance_lock.held is False
+
+        competing.connect()
+        competing.disconnect()
+
+    def test_vendor_partial_connect_teardown_failure_is_retryable(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original_disconnect = driver.disconnect
+        calls = {"disconnect": 0}
+
+        def fail_first_disconnect():
+            calls["disconnect"] += 1
+            if calls["disconnect"] == 1:
+                raise RuntimeError("transient vendor disconnect failure")
+            original_disconnect()
+
+        driver.disconnect = fail_first_disconnect
+        driver.get_capabilities = lambda: (_ for _ in ()).throw(
+            RuntimeError("vendor handshake response failed")
+        )
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(AdapterError, match="teardown remains pending"):
+            adapter.connect(profile)
+        assert driver.connected is True
+
+        adapter.disconnect()
+        assert calls["disconnect"] == 2
+        assert driver.connected is False
+
+    def test_failed_handshake_with_unconfirmed_teardown_keeps_lock(self, tmp_path):
+        profile = vendor_profile()
+        path = tmp_path / "failed-connect-runtime.lock"
+        driver = FakeVendorDriver()
+        original_disconnect = driver.disconnect
+
+        def failed_disconnect():
+            raise RuntimeError("cannot confirm partial session teardown")
+
+        def bad_capabilities():
+            return RobotCapabilities(
+                device_id="wrong-device",
+                adapter="vendor:mock-industrial",
+                actuator_count=len(profile.joint_order),
+                joint_control=True,
+                joint_feedback=True,
+            )
+
+        driver.get_capabilities = bad_capabilities
+        driver.disconnect = failed_disconnect
+        runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(driver),
+            instance_lock_path=path,
+        )
+        with pytest.raises(RuntimeInterlockError, match="device ID"):
+            runtime.connect()
+        assert runtime.instance_lock.held is True
+
+        driver.get_capabilities = lambda: RobotCapabilities(
+            device_id=profile.robot.id,
+            adapter="vendor:mock-industrial",
+            actuator_count=len(profile.joint_order),
+            joint_control=True,
+            joint_feedback=True,
+            emergency_stop_input=True,
+        )
+        competing_driver = FakeVendorDriver()
+        competing = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(competing_driver),
+            instance_lock_path=path,
+        )
+        with pytest.raises(RuntimeInterlockError, match="already has an active local runtime"):
+            competing.connect()
+        assert competing_driver.connected is False
+
+        driver.disconnect = original_disconnect
+        runtime.disconnect()
+        assert runtime.instance_lock.held is False
+
+
+
+
+    def test_same_runtime_concurrent_connect_is_serialized(self, tmp_path):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original_connect = driver.connect
+        entered = threading.Event()
+        release = threading.Event()
+        calls = {"connect": 0}
+
+        def blocked_connect(selected_profile):
+            calls["connect"] += 1
+            entered.set()
+            if not release.wait(timeout=5):
+                raise RuntimeError("test did not release the blocked adapter connect")
+            original_connect(selected_profile)
+
+        driver.connect = blocked_connect
+        runtime = LocalRobotRuntime(
+            profile,
+            VendorSdkAdapter(driver),
+            instance_lock_path=tmp_path / "same-runtime.lock",
+        )
+        results = []
+
+        def connect_worker():
+            try:
+                results.append(runtime.connect())
+            except Exception as exc:
+                results.append(exc)
+
+        first = threading.Thread(target=connect_worker)
+        second = threading.Thread(target=connect_worker)
+        first.start()
+        assert entered.wait(timeout=5)
+        second.start()
+        # The second call must wait on the runtime lifecycle mutex rather than
+        # entering the adapter concurrently with the first connect.
+        time.sleep(0.05)
+        assert calls["connect"] == 1
+        release.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert calls["connect"] == 1
+        assert sum(isinstance(value, dict) for value in results) == 1
+        assert sum(isinstance(value, RuntimeStateError) for value in results) == 1
+        runtime.disconnect()
+
