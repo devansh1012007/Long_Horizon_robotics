@@ -801,6 +801,50 @@ class TestActuatorOutputMappers:
         assert elbow.channel == 2
         assert elbow.position_value == pytest.approx(1900.0)
 
+    def test_smart_servo_calibration_is_resolved_per_channel(self):
+        data = load_profile().to_dict()
+        for actuator in data["actuators"]:
+            actuator["type"] = "smart_servo"
+        profile = RobotProfile.from_dict(data)
+        registry = default_actuator_driver_registry(
+            smart_servo_calibration={
+                0: (4096, 2048, 1),
+                1: (2048, 1024, 1),
+            }
+        )
+
+        base = registry.encode(profile, "base_joint", 0.6)
+        shoulder = registry.encode(profile, "shoulder_joint", 0.5)
+
+        assert base.channel == 0
+        assert base.position_value == round(2048 + 0.6 * 4096 / (2 * math.pi))
+        assert shoulder.channel == 1
+        assert shoulder.position_value == round(1024 + 0.5 * 2048 / (2 * math.pi))
+
+    def test_step_direction_calibration_is_resolved_per_channel(self):
+        data = load_profile().to_dict()
+        for actuator in data["actuators"]:
+            actuator["type"] = "step_dir"
+        profile = RobotProfile.from_dict(data)
+        registry = default_actuator_driver_registry(
+            step_dir_calibration={
+                0: (200, 16, 1000, 1),
+                1: (400, 8, 2000, -1),
+            }
+        )
+
+        base = registry.encode(profile, "base_joint", 0.6, 0.1)
+        shoulder = registry.encode(profile, "shoulder_joint", 0.5, 0.1)
+
+        base_steps_per_rad = 200 * 16 / (2 * math.pi)
+        shoulder_steps_per_rad = 400 * 8 / (2 * math.pi)
+        assert base.channel == 0
+        assert base.position_value == round(1000 + 0.6 * base_steps_per_rad)
+        assert base.velocity_value == pytest.approx(0.1 * base_steps_per_rad)
+        assert shoulder.channel == 1
+        assert shoulder.position_value == round(2000 - 0.5 * shoulder_steps_per_rad)
+        assert shoulder.velocity_value == pytest.approx(0.1 * shoulder_steps_per_rad)
+
     def test_missing_channel_calibration_does_not_reuse_another_channels_mapper(self):
         profile = load_profile()
         registry = default_actuator_driver_registry(
