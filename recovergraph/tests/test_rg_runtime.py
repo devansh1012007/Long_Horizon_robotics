@@ -418,6 +418,65 @@ class TestArticulatedSafetySupervisor:
         )
         assert verdict.accepted, verdict.violations
 
+    def test_scene_clearance_fails_closed_without_link_geometry(self):
+        profile = arm_profile()
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=arm_kinematics(),
+            require_collision_geometry=False,
+        )
+        scene = SceneSnapshot(
+            objects=[("crate", (0.0, 0.0, 0.0), 0.05)],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        verdict = supervisor.review_trajectory(
+            plan_move(ZERO, ZERO), scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "scene_collision_geometry_unavailable"
+
+    def test_scene_clearance_fails_closed_for_unsupported_mesh(self):
+        profile = arm_profile()
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=collision_arm_kinematics(0.02, mesh_tool=True),
+        )
+        scene = SceneSnapshot(
+            objects=[("crate", (0.0, 0.0, 0.0), 0.05)],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        verdict = supervisor.review_trajectory(
+            plan_move(ZERO, ZERO), scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "scene_collision_geometry_incomplete"
+        assert "tool/tool-collision:mesh" in verdict.violations[0]["detail"]
+
+    def test_malformed_scene_object_record_fails_closed(self):
+        profile = sweep_collision_profile()
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=scene_collision_kinematics(),
+            table_z=-0.1,
+        )
+        scene = SceneSnapshot(
+            objects=[("crate", (0.0, 0.0, 0.0))],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 0.1],
+            [[0.0, 0.0], [0.0, 0.0]],
+        )
+        verdict = supervisor.review_trajectory(
+            trajectory, scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "invalid_scene_collision_geometry"
+
     def test_mesh_collision_model_fails_closed(self):
         traj = plan_move(ZERO, ZERO)
         supervisor = ArticulatedSafetySupervisor(
