@@ -115,6 +115,16 @@ class RclpyRos2Transport:
             raise TimeoutError("ROS 2 action future timed out")
         return future.result()
 
+    def _cancel_goal(self, goal_handle, timeout_s: float):
+        response = self._wait_future(
+            goal_handle.cancel_goal_async(), timeout_s
+        )
+        if not getattr(response, "goals_canceling", None):
+            raise Ros2UnavailableError(
+                "ROS 2 controller did not confirm trajectory cancellation"
+            )
+        return response
+
     def wait_for_joint_state(self, timeout_s: float) -> bool:
         return self._joint_state_event.wait(timeout_s)
 
@@ -168,10 +178,7 @@ class RclpyRos2Transport:
                 # stop() may arrive while send_goal_async is still pending.
                 # There is no goal handle to cancel then; once the controller
                 # accepts the goal, cancel it before waiting for execution.
-                self._wait_future(
-                    goal_handle.cancel_goal_async(),
-                    min(timeout_s, 2.0),
-                )
+                self._cancel_goal(goal_handle, min(timeout_s, 2.0))
                 return False, "trajectory was stopped while awaiting goal acceptance"
             try:
                 result_response = self._wait_future(
@@ -209,7 +216,7 @@ class RclpyRos2Transport:
         if goal is None:
             return
         try:
-            self._wait_future(goal.cancel_goal_async(), timeout_s)
+            self._cancel_goal(goal, timeout_s)
         except Exception as exc:
             raise Ros2UnavailableError(
                 f"failed to cancel ROS 2 action {action_name}: {exc}") from exc
