@@ -100,8 +100,13 @@ def collision_arm_kinematics(
 
 
 def make_supervisor() -> ArticulatedSafetySupervisor:
-    return ArticulatedSafetySupervisor(arm_profile(),
-                                       kinematics=arm_kinematics())
+    # This legacy fixture has no URDF collision geometry; tests that exercise
+    # only workspace/scene checks opt out explicitly rather than hiding that gap.
+    return ArticulatedSafetySupervisor(
+        arm_profile(),
+        kinematics=arm_kinematics(),
+        require_collision_geometry=False,
+    )
 
 
 def plan_move(q0, q1):
@@ -189,6 +194,15 @@ class TestArticulatedSafetySupervisor:
         )
         assert "not_evaluated" in warning["detail"]
         assert verdict.accepted
+
+    def test_required_collision_geometry_fails_closed_when_absent(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(), kinematics=arm_kinematics()
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_unavailable"
 
     def test_non_adjacent_link_self_collision_blocks_motion(self):
         traj = plan_move(ZERO, ZERO)
