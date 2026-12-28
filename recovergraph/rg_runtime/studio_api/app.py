@@ -446,6 +446,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                     "reason": "physical emergency stop is asserted",
                 }
             try:
+                if handle.active_motion_cancel_event is not None:
+                    handle.active_motion_cancel_event.set()
                 if handle.manipulation_manager is not None:
                     handle.manipulation_manager.request_stop()
                 handle.runtime.stop()
