@@ -962,6 +962,44 @@ class ManipulationTaskManager:
                             "verified task motion requires runtime IDLE; clear faults locally before continuing")
                     self._validate_start_state(trajectory)
                     pre, scene = self._capture()
+                    pre_device_state = self.runtime.adapter.get_robot_state()
+                    pre_gripper_state = (
+                        pre_device_state.gripper.state
+                        if pre_device_state.gripper is not None else None
+                    )
+                    invariant_violations = self._invariant_violations(
+                        run,
+                        self._invariant_facts(pre, pre_gripper_state),
+                    )
+                    if invariant_violations:
+                        for invariant in invariant_violations:
+                            source_id = run.invariant_sources[invariant]
+                            source_state = run.steps[source_id]
+                            source_state.status = "recovery_required"
+                            source_state.last_outcome = {
+                                "verified": False,
+                                "reason": "active_task_invariant_violated_before_next_step",
+                                "invariant_violations": invariant_violations,
+                                "observation_record_id": pre.observation_record_id,
+                                "recovery_required": True,
+                            }
+                            self._record_verification(
+                                f"invariant-check-{uuid.uuid4().hex}",
+                                source_id,
+                                run.graph.subgoal(source_id).skill,
+                                pre.observation_record_id,
+                                source_state.last_outcome,
+                                None,
+                                None,
+                                [],
+                                "active_task_invariant_violated_before_next_step",
+                            )
+                        run.status = "recovery_required"
+                        run.last_failure = {
+                            "step_id": step_id,
+                            "invariant_violations": invariant_violations,
+                        }
+                        return self._snapshot(run)
                     self._check_preconditions(run.graph.subgoal(step_id), pre)
                     if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
                         scene.held = plan.expected_effect.object_id
@@ -1115,6 +1153,23 @@ class ManipulationTaskManager:
             )
             if observation_error:
                 verification_dict["reason"] = observation_error
+            candidate_active_invariants = set(run.active_invariants)
+            if verified:
+                for invariant, source_id in run.invariant_sources.items():
+                    if source_id == step_id:
+                        candidate_active_invariants.add(invariant)
+            invariant_violations = self._invariant_violations(
+                run,
+                self._invariant_facts(post, post_gripper_state) if post is not None else set(),
+                candidate_active_invariants,
+            )
+            if invariant_violations:
+                verified = False
+                verification_dict["verified"] = False
+                verification_dict["reason"] = "task_invariant_violation"
+                verification_dict["invariant_violations"] = invariant_violations
+            elif verified:
+                run.active_invariants = candidate_active_invariants
             verification_dict["approach_execution_id"] = result.execution_id
             verification_dict["gripper_execution_id"] = (
                 gripper_result.get("execution_id") if gripper_result else None
@@ -1175,10 +1230,14 @@ class ManipulationTaskManager:
                 return self._snapshot(run)
 
             evidence = self._evidence(pre, post, verification, plan.expected_effect.object_id)
+            if invariant_violations:
+                evidence["non_target_object_moved"] = True
             skill = plan.skill
             diagnosis = diagnose(evidence, skill)
             probe = suggest_probe(diagnosis)
             corrupted = self._corrupted_predicates(run, step_id, diagnosis.argmax)
+            for invariant in invariant_violations:
+                corrupted.append(self._invariant_predicate(invariant))
             stale, _final_corrupted = run.graph.mark_stale(corrupted)
             stale_steps = sorted(stale)
             for stale_id in stale_steps:
