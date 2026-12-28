@@ -1165,6 +1165,21 @@ class TestCompatibilityReports:
         assert report.motion_ready is False
         assert any(issue.code == "adapter_key_mismatch" for issue in report.checks)
 
+    def test_compatibility_report_returns_blocked_for_unhashable_profile_adapter(self):
+        profile = load_profile()
+        profile.robot.adapter = ["invalid", "adapter"]
+
+        report = build_compatibility_report(
+            profile,
+            environment="hardware",
+            model_path_base=PROFILE_DIR,
+        )
+
+        assert report.status == "blocked"
+        assert report.motion_ready is False
+        assert any(issue.code == "profile_invalid" for issue in report.blockers)
+        assert any(issue.code == "environment_mismatch" for issue in report.blockers)
+
     def test_hardware_adapter_cannot_be_relabelled_as_simulation(self):
         profile = load_profile()
         capabilities = RobotCapabilities(
