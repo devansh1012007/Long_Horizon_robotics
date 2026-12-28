@@ -12,6 +12,7 @@ import pytest
 
 from rg_robot.actuator_drivers import (
     ActuatorMappingError,
+    ServoPwmMapper,
     SmartServoTickMapper,
     StepDirectionMapper,
     default_actuator_driver_registry,
@@ -885,6 +886,30 @@ class TestAdapterRegistryM6:
 
 
 class TestActuatorOutputMappers:
+    @pytest.mark.parametrize(
+        ("minimum", "maximum"),
+        [
+            (True, 2500),
+            (500, False),
+            ("500", 2500),
+            (500, "2500"),
+        ],
+    )
+    def test_pwm_calibration_rejects_boolean_and_string_values(self, minimum, maximum):
+        with pytest.raises(ActuatorMappingError):
+            ServoPwmMapper(minimum, maximum)
+
+    def test_actuator_mapper_rejects_boolean_or_string_joint_targets(self):
+        profile = load_profile()
+        registry = default_actuator_driver_registry(pwm_calibration={0: (500, 2500)})
+
+        with pytest.raises(ActuatorMappingError, match="finite numeric"):
+            registry.encode(profile, "base_joint", True)
+        with pytest.raises(ActuatorMappingError, match="finite numeric"):
+            registry.encode(profile, "base_joint", "0.2")
+        with pytest.raises(ActuatorMappingError, match="finite numeric"):
+            registry.encode(profile, "base_joint", 0.2, True)
+
     def test_default_registry_uses_each_pwm_channels_own_calibration(self):
         profile = load_profile()
         registry = default_actuator_driver_registry(
