@@ -33,6 +33,15 @@ class ManipulationTaskError(ValueError):
     """A task, step, lease state or execution transition is invalid."""
 
 
+def _finite_task_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ManipulationTaskError(f"{label} must be a real numeric value")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ManipulationTaskError(f"{label} must be finite")
+    return number
+
+
 def _profile_gripper_width(value, spec, *, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ManipulationTaskError(f"{label} must be a numeric width")
@@ -145,10 +154,17 @@ class ManipulationTaskManager:
 
     @staticmethod
     def _finite_vector(values, length: int, label: str) -> tuple[float, ...]:
-        array = np.asarray(values, dtype=float)
-        if array.shape != (length,) or not np.all(np.isfinite(array)):
+        try:
+            raw = np.asarray(values, dtype=object)
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(
+                f"{label} must contain {length} real numeric values"
+            ) from exc
+        if raw.shape != (length,):
             raise ManipulationTaskError(f"{label} must contain {length} finite values")
-        return tuple(float(v) for v in array)
+        return tuple(
+            _finite_task_number(value, label) for value in raw
+        )
 
     def _trajectory(self, raw: dict, *, label: str) -> JointTrajectory:
         if not isinstance(raw, dict):
@@ -164,18 +180,39 @@ class ManipulationTaskManager:
         if len(times) < 2 or len(times) > self.max_trajectory_points or len(times) != len(positions):
             raise ManipulationTaskError(
                 f"{label} trajectory must contain 2..{self.max_trajectory_points} paired points")
-        t = np.asarray(times, dtype=float)
-        q = np.asarray(positions, dtype=float)
-        if t.ndim != 1 or not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
-            raise ManipulationTaskError(f"{label} times must be finite and strictly increasing")
+        try:
+            raw_times = np.asarray(times, dtype=object)
+            raw_positions = np.asarray(positions, dtype=object)
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(
+                f"{label} trajectory arrays must be rectangular"
+            ) from exc
+        if raw_times.ndim != 1:
+            raise ManipulationTaskError(f"{label} times must be a one-dimensional array")
+        if raw_positions.shape != (len(raw_times), len(names)):
+            raise ManipulationTaskError(
+                f"{label} positions must be a points-by-joints matrix")
+        t = np.asarray(
+            [_finite_task_number(value, f"{label} time") for value in raw_times],
+            dtype=float,
+        )
+        q = np.asarray(
+            [
+                [
+                    _finite_task_number(value, f"{label} joint position")
+                    for value in row
+                ]
+                for row in raw_positions
+            ],
+            dtype=float,
+        )
+        if np.any(np.diff(t) <= 0):
+            raise ManipulationTaskError(f"{label} times must be strictly increasing")
         if abs(float(t[0])) > 1e-9:
             raise ManipulationTaskError(f"{label} trajectory must start at t=0")
         if float(t[-1]) > self.max_trajectory_duration_s:
             raise ManipulationTaskError(
                 f"{label} trajectory exceeds {self.max_trajectory_duration_s:.1f}s")
-        if q.shape != (len(t), len(names)) or not np.all(np.isfinite(q)):
-            raise ManipulationTaskError(
-                f"{label} positions must be a finite points-by-joints matrix")
         try:
             return JointTrajectory(names, t, q)
         except (TypeError, ValueError) as exc:
@@ -200,12 +237,16 @@ class ManipulationTaskManager:
             raise ManipulationTaskError("expected_effect.predicate is unsupported")
         target_pose = self._finite_vector(
             expected.get("target_pose", ()), 4, "expected_effect.target_pose")
-        tolerance = float(expected.get("tolerance_m", 0.02))
-        lift_height = float(expected.get("lift_height_m", 0.05))
-        if not math.isfinite(tolerance) or tolerance <= 0:
+        tolerance = _finite_task_number(
+            expected.get("tolerance_m", 0.02),
+            "expected_effect.tolerance_m",
+        )
+        lift_height = _finite_task_number(
+            expected.get("lift_height_m", 0.05),
+            "expected_effect.lift_height_m",
+        )
+        if tolerance <= 0:
             raise ManipulationTaskError("expected_effect.tolerance_m must be positive")
-        if not math.isfinite(lift_height):
-            raise ManipulationTaskError("expected_effect.lift_height_m must be finite")
         if predicate == "object_lifted" and lift_height <= 0:
             raise ManipulationTaskError("lift_height_m must be positive")
         object_class = subgoal.args.get("obj")
