@@ -355,6 +355,7 @@ class TestEsp32AdapterEndToEnd:
 
     def test_gripper_rejects_coercible_widths_and_unsupported_force(self):
         _, device, adapter = self._make()
+        initial_gripper_width = device.gripper_width
         try:
             with pytest.raises(CommandRejectedError, match="numeric value"):
                 adapter.command_gripper(GripperCommand(width=False))
@@ -362,7 +363,7 @@ class TestEsp32AdapterEndToEnd:
                 adapter.command_gripper(GripperCommand(open="false"))
             with pytest.raises(UnsupportedCapabilityError, match="force control"):
                 adapter.command_gripper(GripperCommand(open=False, force=0.2))
-            assert device.gripper_width is None
+            assert device.gripper_width == initial_gripper_width
         finally:
             adapter.disconnect()
             device.stop()
