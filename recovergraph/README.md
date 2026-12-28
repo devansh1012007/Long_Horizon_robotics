@@ -295,3 +295,15 @@ is not suitable for physical motion.
 This is a conservative software check, not mesh-accurate collision detection,
 continuous-time proof or safety-rated robot protection. See
 [the M11 collision geometry and verification boundary](docs/robotics/self-collision.md).
+
+
+
+## Link-volume scene clearance (M12)
+
+The safety supervisor now checks each URDF link collision volume against
+spherical scene obstacles along the sampled trajectory, instead of measuring
+only joint-frame points. The current geometry model uses conservative
+enclosing spheres for URDF spheres, cylinders and boxes. Missing, incomplete
+or unsupported mesh geometry and malformed obstacle records block motion.
+The currently held object remains excluded from external-obstacle checks.
+See [the M12 scene-clearance boundary](docs/robotics/scene-clearance.md).
