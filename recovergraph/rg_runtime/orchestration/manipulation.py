@@ -21,6 +21,7 @@ import numpy as np
 from rg_core.diagnosis import diagnose, suggest_probe
 from rg_core.recovery import choose_recovery, record_recovery_failure
 from rg_core.task_graph import TaskGraph
+from rg_core.types import pred_parts
 from rg_perception.verification import ExpectedEffect, verify_observation
 from rg_robot.interfaces.robot_adapter import GripperCommand
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
@@ -82,6 +83,8 @@ class TaskRun:
     created_at: float
     status: str = "ready"  # ready | running | recovery_required | completed | blocked
     loop_guard: dict = field(default_factory=dict)
+    invariant_sources: dict[str, str] = field(default_factory=dict)
+    active_invariants: set[str] = field(default_factory=set)
     last_failure: dict | None = None
 
 
@@ -364,6 +367,116 @@ class ManipulationTaskManager:
             recovery_gripper_commands=recovery_gripper_commands,
         )
 
+    @staticmethod
+    def _invariant_predicate(invariant: str) -> str:
+        if not isinstance(invariant, str):
+            raise ManipulationTaskError("task invariants must be strings")
+        suffix = " must hold until end"
+        if not invariant.endswith(suffix):
+            raise ManipulationTaskError(
+                "task invariant must use the '<predicate> must hold until end' form")
+        predicate = invariant[:-len(suffix)].strip()
+        if not predicate:
+            raise ManipulationTaskError("task invariant predicate is empty")
+        head, args = pred_parts(predicate)
+        valid = (
+            (head == "gripper_empty" and not args)
+            or (head == "holding" and len(args) == 1 and bool(args[0]))
+            or (head == "in" and len(args) == 2 and all(args))
+            or (head == "on" and len(args) == 2 and all(args))
+        )
+        if not valid:
+            raise ManipulationTaskError(
+                f"task invariant {invariant!r} is unsupported by live camera/gripper verification")
+        return predicate
+
+    def _invariant_facts(self, observation, gripper_state: str | None) -> set[str]:
+        """Ground supported task invariants in current confirmed 3D tracks."""
+        tracks = [
+            track for track in observation.tracks
+            if int(getattr(track, "misses", 0)) == 0
+            and not bool(getattr(track, "occluded_by_robot", False))
+            and math.isfinite(float(getattr(track, "confidence", 0.0)))
+            and float(getattr(track, "confidence", 0.0)) >= self.verification_confidence
+        ]
+        facts: set[str] = set()
+        normalized_gripper = gripper_state.lower() if isinstance(gripper_state, str) else None
+        if normalized_gripper in {"open", "empty"}:
+            facts.add("gripper_empty")
+
+        by_class: dict[str, list] = {}
+        for track in tracks:
+            by_class.setdefault(str(track.class_name), []).append(track)
+        if normalized_gripper in {"closed", "holding"}:
+            for object_class, candidates in by_class.items():
+                if any(
+                    np.asarray(track.position, dtype=float).shape == (3,)
+                    and np.all(np.isfinite(np.asarray(track.position, dtype=float)))
+                    and float(track.position[2]) >= 0.05
+                    for track in candidates
+                ):
+                    facts.add(f"holding({object_class})")
+
+        def bounds(track):
+            position = np.asarray(track.position, dtype=float)
+            dimensions = np.asarray(track.dimensions, dtype=float)
+            if (position.shape != (3,) or dimensions.shape != (3,)
+                    or not np.all(np.isfinite(position))
+                    or not np.all(np.isfinite(dimensions))
+                    or np.any(dimensions <= 0)):
+                return None
+            return position, dimensions * 0.5
+
+        for object_class, objects in by_class.items():
+            for object_track in objects:
+                object_bounds = bounds(object_track)
+                if object_bounds is None:
+                    continue
+                object_position, object_half = object_bounds
+                for region_class, regions in by_class.items():
+                    if region_class == object_class:
+                        continue
+                    for region_track in regions:
+                        region_bounds = bounds(region_track)
+                        if region_bounds is None:
+                            continue
+                        region_position, region_half = region_bounds
+                        # in(obj, region) is true only when the complete
+                        # detected object box fits inside the detected region.
+                        if np.all(
+                            np.abs(object_position - region_position) + object_half
+                            <= region_half + 0.01
+                        ):
+                            facts.add(f"in({object_class},{region_class})")
+                        # on(obj, support) requires horizontal footprint
+                        # overlap and bottom-to-top contact within 3 cm.
+                        horizontal_overlap = np.all(
+                            np.abs(object_position[:2] - region_position[:2])
+                            <= object_half[:2] + region_half[:2] + 0.01
+                        )
+                        vertical_gap = (
+                            object_position[2] - object_half[2]
+                            - (region_position[2] + region_half[2])
+                        )
+                        if horizontal_overlap and abs(float(vertical_gap)) <= 0.03:
+                            facts.add(f"on({object_class},{region_class})")
+
+                table_z = float(self.runtime.profile.workspace.min[2])
+                object_bottom = float(object_position[2] - object_half[2])
+                if (abs(object_bottom - table_z) <= 0.03
+                        and self.runtime.profile.workspace.contains(object_position)):
+                    facts.add(f"on({object_class},table)")
+        return facts
+
+    @staticmethod
+    def _invariant_violations(run: TaskRun, facts: set[str],
+                              active: set[str] | None = None) -> list[str]:
+        checking = run.active_invariants if active is None else active
+        return sorted(
+            invariant for invariant in checking
+            if ManipulationTaskManager._invariant_predicate(invariant) not in facts
+        )
+
     def create_task(self, owner_id: str, graph_data: dict, plans_data: dict) -> dict:
         if not isinstance(owner_id, str) or not owner_id.strip():
             raise ManipulationTaskError("owner_id is required")
@@ -401,6 +514,25 @@ class ManipulationTaskManager:
             extra = sorted(set(plans_data) - set(graph.subgoals))
             raise ManipulationTaskError(
                 f"step_plans must cover each graph subgoal exactly; missing={missing}, extra={extra}")
+        for subgoal in graph.subgoals.values():
+            if (not isinstance(subgoal.args, dict)
+                    or not isinstance(subgoal.pre, list)
+                    or not all(isinstance(value, str) for value in subgoal.pre)
+                    or not isinstance(subgoal.eff, list)
+                    or not all(isinstance(value, str) for value in subgoal.eff)):
+                raise ManipulationTaskError(
+                    f"subgoal {subgoal.id!r} args/pre/eff have invalid types")
+        invariant_sources: dict[str, str] = {}
+        for invariant in graph.invariants:
+            predicate = self._invariant_predicate(invariant)
+            producers = [
+                sid for sid, subgoal in graph.subgoals.items()
+                if predicate in subgoal.eff
+            ]
+            if not producers:
+                raise ManipulationTaskError(
+                    f"task invariant {invariant!r} has no subgoal effect that establishes it")
+            invariant_sources[invariant] = producers[0]
         try:
             plans = {
                 sid: self._step_plan(graph.subgoal(sid), plans_data[sid])
@@ -418,6 +550,7 @@ class ManipulationTaskManager:
             plans=plans,
             steps={sid: StepState() for sid in graph.topo_order()},
             created_at=time.time(),
+            invariant_sources=invariant_sources,
         )
         with self._lock:
             self._runs[task_id] = run
@@ -470,6 +603,8 @@ class ManipulationTaskManager:
             "stale_steps": [sid for sid, state in run.steps.items()
                             if state.status == "stale"],
             "last_failure": run.last_failure,
+            "active_invariants": sorted(run.active_invariants),
+            "invariants": list(run.graph.invariants),
         }
         if include_graph:
             body["task_graph"] = run.graph.to_dict()
