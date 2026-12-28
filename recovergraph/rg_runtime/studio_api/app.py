@@ -422,6 +422,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
     ):
         if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
             raise HTTPException(status_code=401, detail="trusted application gateway required")
+        if not registry.is_authorized_user(operator):
+            raise HTTPException(status_code=401, detail="trusted application operator required")
         if (payload.profile is None) == (payload.profile_yaml is None):
             raise HTTPException(
                 status_code=422,
