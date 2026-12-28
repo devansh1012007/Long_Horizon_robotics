@@ -33,6 +33,7 @@ from rg_robot.interfaces.robot_adapter import (
 )
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
+from rg_runtime.local import LocalRobotRuntime
 
 
 RECOVERGRAPH = Path(__file__).resolve().parents[1]
@@ -125,7 +126,7 @@ class FakeVendorDriver(VendorSdkDriver):
 
     def get_capabilities(self):
         return RobotCapabilities(
-            device_id="vendor-arm-controller",
+            device_id=self.profile.robot.id,
             adapter="vendor:mock-industrial",
             actuator_count=len(self.profile.joint_order),
             joint_control=True,
@@ -528,6 +529,39 @@ class TestVendorSdkAdapter:
         assert driver.stop_modes == [StopMode.HOLD]
         adapter.disconnect()
 
+    def test_vendor_namespace_is_accepted_by_local_runtime(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        adapter = VendorSdkAdapter(driver)
+        runtime = LocalRobotRuntime(profile, adapter)
+
+        diagnostics = runtime.connect()
+        try:
+            assert diagnostics["robot_id"] == profile.robot.id
+            assert diagnostics["capabilities"]["adapter"] == "vendor:mock-industrial"
+            assert runtime.environment == "hardware"
+        finally:
+            runtime.disconnect()
+
+        assert driver.connected is False
+
+    def test_vendor_driver_rejects_unscoped_adapter_identity(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        driver.get_capabilities = lambda: RobotCapabilities(
+            device_id=profile.robot.id,
+            adapter="vendorish-controller",
+            actuator_count=len(profile.joint_order),
+            joint_control=True,
+            joint_feedback=True,
+        )
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(AdapterError, match="vendor_sdk.*vendor"):
+            adapter.connect(profile)
+
+        assert driver.connected is False
+
     def test_vendor_capability_cannot_claim_feedback_without_measurements(self):
         profile = vendor_profile()
         adapter = VendorSdkAdapter(FakeVendorDriver(feedback=True))
@@ -599,6 +633,25 @@ class TestCompatibilityReports:
         assert ros2_report.status == "ready"
         assert ros2_report.motion_ready is True
         assert ros2_report.gripper_ready is True
+
+    def test_vendor_compatibility_rejects_unscoped_adapter_prefix(self):
+        profile = vendor_profile()
+        report = build_compatibility_report(
+            profile,
+            RobotCapabilities(
+                device_id=profile.robot.id,
+                adapter="vendorish-controller",
+                actuator_count=len(profile.joint_order),
+                joint_control=True,
+                joint_feedback=True,
+                emergency_stop_input=True,
+            ),
+            environment="hardware",
+            model_path_base=PROFILE_DIR,
+        )
+        assert report.status == "blocked"
+        assert report.motion_ready is False
+        assert any(issue.code == "adapter_key_mismatch" for issue in report.checks)
 
     def test_unconnected_adapter_is_unverified_not_ready(self):
         profile = load_profile()
