@@ -277,8 +277,14 @@ class Ros2Adapter(RobotAdapter):
                 self._estop_state is not None
                 and 0 <= time.time() - self._estop_timestamp <= self._estop_max_age_s
             )
+            estop_monitor_lost = bool(profile.communication.estop_topic) and not estop_fresh
             return RobotState(
                 connected=True,
+                fault_active=estop_monitor_lost,
+                fault_reason=(
+                    "configured ROS 2 emergency-stop monitor is missing or stale"
+                    if estop_monitor_lost else None
+                ),
                 emergency_stop=bool(self._estop_state) if estop_fresh else False,
                 joints=joints,
                 gripper=gripper,
