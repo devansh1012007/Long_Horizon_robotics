@@ -328,6 +328,8 @@ class Ros2Adapter(RobotAdapter):
         profile, transport = self._require_connected()
         self.get_capabilities().require("joint_control")
         positions_match_profile(positions, profile.joint_order)
+        if isinstance(duration_s, bool) or not isinstance(duration_s, Real):
+            raise CommandRejectedError("duration_s must be a real numeric value")
         duration = float(duration_s)
         if not math.isfinite(duration) or duration <= 0:
             raise CommandRejectedError("trajectory segment duration must be finite and positive")
