@@ -12,8 +12,10 @@ firmware watchdog (§6.4).
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
+from numbers import Real
 
 from ...interfaces.robot_adapter import (
     CommandAck,
@@ -26,6 +28,7 @@ from ...interfaces.robot_adapter import (
     RobotState,
     StopMode,
     TelemetrySample,
+    UnsupportedCapabilityError,
     positions_match_profile,
 )
 from ...profiles.robot_profile import RobotProfile
@@ -249,7 +252,35 @@ class Esp32RobotAdapter(RobotAdapter):
 
     def command_gripper(self, command: GripperCommand) -> CommandAck:
         self.get_capabilities().require("gripper")
-        env = self._protocol.gripper(command.width, command.open)
+        profile = self._profile
+        if profile is None or self._protocol is None:
+            raise NotConnectedError("ESP32 adapter is not connected")
+        if command.force is not None:
+            raise UnsupportedCapabilityError("ESP32 force control is not configured")
+        if command.width is not None and command.open is not None:
+            raise CommandRejectedError(
+                "gripper command must specify open or width, not both"
+            )
+        width = None
+        if command.width is None:
+            if type(command.open) is not bool:
+                raise CommandRejectedError(
+                    "gripper command must specify a boolean open value or numeric width"
+                )
+        else:
+            if isinstance(command.width, bool) or not isinstance(command.width, Real):
+                raise CommandRejectedError("gripper width must be a numeric value")
+            width = float(command.width)
+            spec = profile.gripper
+            if (
+                not math.isfinite(width)
+                or spec is None
+                or not spec.min_width <= width <= spec.max_width
+            ):
+                raise CommandRejectedError(
+                    "gripper width is invalid or outside profile limits"
+                )
+        env = self._protocol.gripper(width, command.open)
         return self._send_and_wait(env)
 
     def stop(self, mode: StopMode = StopMode.HOLD) -> None:
