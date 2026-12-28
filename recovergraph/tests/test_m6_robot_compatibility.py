@@ -501,9 +501,18 @@ class TestRos2ControlAdapter:
         transport = FakeRos2Transport()
         adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
         adapter.connect(profile)
-        wrong_order = {name: 0.0 for name in reversed(profile.joint_order)}
+        reverse_insertion_order = {
+            name: 0.0 for name in reversed(profile.joint_order)
+        }
+        ack = adapter.move_to_joint_positions(reverse_insertion_order, 0.5)
+        assert ack.accepted
+        assert transport.action_calls[-1][1] == profile.joint_order
+
+        incomplete = {name: 0.0 for name in profile.joint_order}
+        incomplete.pop(profile.joint_order[-1])
         with pytest.raises((ValueError, CommandRejectedError)):
-            adapter.move_to_joint_positions(wrong_order, 0.5)
+            adapter.move_to_joint_positions(incomplete, 0.5)
+
         out_of_range = {name: 0.0 for name in profile.joint_order}
         out_of_range[profile.joint_order[0]] = 9.0
         with pytest.raises(CommandRejectedError):
