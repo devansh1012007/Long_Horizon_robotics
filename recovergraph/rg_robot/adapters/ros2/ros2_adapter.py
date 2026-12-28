@@ -88,6 +88,7 @@ class Ros2Adapter(RobotAdapter):
         self._last_state_timestamp = 0.0
         self._sequence = 0
         self._gripper_commanded_width: float | None = None
+        self._telemetry_fault: str | None = None
         self._estop_state: bool | None = None
         self._estop_timestamp = 0.0
         self._lock = threading.RLock()
@@ -173,6 +174,7 @@ class Ros2Adapter(RobotAdapter):
                 self._estop_state = None
                 self._estop_timestamp = 0.0
                 self._gripper_commanded_width = None
+                self._telemetry_fault = None
                 self._joint_state_event.clear()
 
     def _require_connected(self) -> tuple[RobotProfile, Ros2Transport]:
@@ -197,6 +199,29 @@ class Ros2Adapter(RobotAdapter):
         except (TypeError, ValueError):
             return
         with self._lock:
+            profile = self._profile
+            gripper_joint = (
+                profile.communication.gripper_joint if profile is not None else None
+            )
+            if (
+                profile is not None
+                and profile.gripper is not None
+                and gripper_joint is not None
+                and gripper_joint in measured
+            ):
+                gripper_width = measured[gripper_joint]
+                if not (
+                    profile.gripper.min_width
+                    <= gripper_width
+                    <= profile.gripper.max_width
+                ):
+                    self._telemetry_fault = (
+                        "ROS 2 gripper joint feedback is outside profile width limits"
+                    )
+                    return
+                # Only a valid sample for the configured gripper joint clears
+                # a previous gripper telemetry fault.
+                self._telemetry_fault = None
             self._joint_positions = measured
             self._joint_velocities = velocity_map
             self._last_state_timestamp = time.time()
@@ -278,12 +303,13 @@ class Ros2Adapter(RobotAdapter):
                 and 0 <= time.time() - self._estop_timestamp <= self._estop_max_age_s
             )
             estop_monitor_lost = bool(profile.communication.estop_topic) and not estop_fresh
+            telemetry_fault = self._telemetry_fault
             return RobotState(
                 connected=True,
-                fault_active=estop_monitor_lost,
+                fault_active=estop_monitor_lost or telemetry_fault is not None,
                 fault_reason=(
                     "configured ROS 2 emergency-stop monitor is missing or stale"
-                    if estop_monitor_lost else None
+                    if estop_monitor_lost else telemetry_fault
                 ),
                 emergency_stop=bool(self._estop_state) if estop_fresh else False,
                 joints=joints,
