@@ -259,6 +259,19 @@ class TestEsp32AdapterEndToEnd:
                 environment="esp32_protocol_simulation",
             )
 
+    def test_esp32_environment_label_is_read_only(self):
+        host_end, device_end = PipeTransport.pair()
+        adapter = Esp32RobotAdapter(
+            host_end,
+            environment="esp32_protocol_simulation",
+        )
+
+        assert adapter.environment == "esp32_protocol_simulation"
+        with pytest.raises(AttributeError):
+            adapter.environment = "hardware"
+        assert adapter.environment == "esp32_protocol_simulation"
+        device_end.close()
+
     def _make(self):
         profile = load_profile()
         host_end, device_end = PipeTransport.pair()
