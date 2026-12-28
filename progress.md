@@ -150,9 +150,32 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI p
 - Stop is out-of-band and can interrupt between bounded trajectory segments. A stop during an active segment leaves the runtime paused/blocked; it does not automatically resume.
 - No physical manipulation or teleoperation test is claimed.
 
+## Milestone 6 — generalized robot compatibility
+
+Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 development branch, not yet an integrated release branch.
+
+- [x] Added a ROS 2 `ros2_control` adapter with a lazily loaded `rclpy` transport, profile-bound joint/action names, measured joint-state validation, gripper routing and e-stop monitoring.
+- [x] Added a vendor SDK adapter contract and normalization layer. Proprietary vendor drivers must implement the narrow driver interface; no specific vendor SDK or physical arm is claimed tested.
+- [x] Added a compatibility report that checks profile validity, the trusted loaded URDF chain, joint order and limits, adapter identity/capabilities, measured feedback, gripper support and physical e-stop availability.
+- [x] Added JSON/YAML profile round-trip, import validation and read-only export in Robot Studio. Imported content is dry-run validation only; it does not replace the active runtime profile or commission hardware.
+- [x] Added calibrated SI-to-driver mappers for PWM servos, smart-servo encoder ticks and step/direction outputs, plus an example six-axis ROS 2 profile/URDF and profile-specific benchmark trajectories.
+- [x] Fixed per-channel calibration routing: actuator mappers are now selected by actuator type and channel, so different joints can use independent endpoint/tick/step calibrations. A type-wide mapper remains available as a compatibility fallback.
+- [x] Added regression tests for multi-channel PWM calibration, missing and duplicate channel mappings, invalid channel identifiers and strict integer encoder/stepper settings.
+- [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
+- [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
+
+### M6 integration boundary
+
+- The ROS 2 profile is an illustrative compatibility fixture, not a commissioned robot configuration.
+- The vendor adapter is an interface for future vendor-specific implementations, not a bundled proprietary driver.
+- Profile import remains non-activating; changing a live profile requires a separate trusted-host commissioning and approval process.
+- The compatibility report is diagnostic and does not replace the independent runtime safety supervisor.
+- `phase/m6-generalized-robot-compatibility` currently branches from the M4 line and is not based on the latest M5 PR head. Rebase/port the M6-only delta onto the verified M5 result before opening or merging the stacked M6 PR.
+
 ## Next phases
 
-1. Milestone 6 — ROS 2 / vendor adapter conformance, second-arm compatibility, and validated profile import/export.
+- Integrate M6 with the latest verified M5 branch and open its stacked PR.
+- Keep physical hardware commissioning separate from software CI.
 
 ## Verification policy
 
