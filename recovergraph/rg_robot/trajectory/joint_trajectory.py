@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from numbers import Real
 
 import numpy as np
 
@@ -48,8 +49,37 @@ class JointTrajectory:
 
     def __init__(self, joint_names: list, times, positions,
                  velocities=None):
-        times = np.asarray(times, float)
-        positions = np.asarray(positions, float)
+        def numeric_array(values, label: str) -> np.ndarray:
+            try:
+                raw = np.asarray(values, dtype=object)
+            except (TypeError, ValueError) as exc:
+                raise TrajectoryError(f"{label} must be a rectangular numeric array") from exc
+            if any(
+                isinstance(value, (bool, np.bool_)) or not isinstance(value, Real)
+                for value in raw.flat
+            ):
+                raise TrajectoryError(
+                    f"{label} must contain only real numeric values (booleans and strings are invalid)"
+                )
+            try:
+                result = np.asarray(raw, dtype=float)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise TrajectoryError(f"{label} must contain real numeric values") from exc
+            if not np.all(np.isfinite(result)):
+                raise TrajectoryError(f"{label} must contain only finite values")
+            return result
+
+        if (
+            not isinstance(joint_names, (list, tuple))
+            or not joint_names
+            or any(not isinstance(name, str) or not name.strip() for name in joint_names)
+            or len(set(joint_names)) != len(joint_names)
+        ):
+            raise TrajectoryError("joint_names must be unique, non-empty strings")
+        times = numeric_array(times, "times")
+        positions = numeric_array(positions, "positions")
+        if times.ndim != 1:
+            raise TrajectoryError("times must be a one-dimensional array")
         if positions.ndim != 2 or positions.shape[0] != len(times):
             raise TrajectoryError(
                 "positions must be (T, n) matching times length")
@@ -59,17 +89,20 @@ class JointTrajectory:
             raise TrajectoryError(
                 f"expected {len(joint_names)} joints, got "
                 f"{positions.shape[1]}")
-        if np.any(np.diff(times) < 0) or not np.all(np.isfinite(times)):
-            raise TrajectoryError("times must be finite and increasing")
-        if not np.all(np.isfinite(positions)):
-            raise TrajectoryError("trajectory contains non-finite points")
-        if len(times) == 1 and not np.all(np.isfinite(positions)):
-            raise TrajectoryError("trajectory contains non-finite points")
+        if np.any(times < 0):
+            raise TrajectoryError("times must be non-negative")
+        if len(times) > 1 and np.any(np.diff(times) <= 0):
+            raise TrajectoryError("times must be strictly increasing")
+        if velocities is None:
+            velocity_array = None
+        else:
+            velocity_array = numeric_array(velocities, "velocities")
+            if velocity_array.shape != positions.shape:
+                raise TrajectoryError("velocities must match the positions shape")
         self.joint_names = list(joint_names)
         self.times = times
         self.positions = positions
-        self.velocities = (None if velocities is None
-                           else np.asarray(velocities, float))
+        self.velocities = velocity_array
 
     # -- queries -------------------------------------------------------------- #
     @property
