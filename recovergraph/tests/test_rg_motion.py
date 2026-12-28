@@ -182,6 +182,26 @@ class TestKinematics:
         with pytest.raises(UrdfError, match="finite and positive"):
             parse_urdf(source)
 
+    def test_urdf_collision_geometry_rejects_duplicate_geometry_elements(self):
+        source = COLLISION_URDF.replace(
+            '<geometry><sphere radius="0.05"/></geometry>',
+            '<geometry><sphere radius="0.05"/></geometry>'
+            '<geometry><sphere radius="0.02"/></geometry>',
+            1,
+        )
+        with pytest.raises(UrdfError, match="exactly one geometry"):
+            parse_urdf(source)
+
+    def test_urdf_collision_geometry_rejects_duplicate_origins(self):
+        source = COLLISION_URDF.replace(
+            '<collision name="base-sphere"><geometry>',
+            '<collision name="base-sphere"><origin xyz="0 0 0"/>'
+            '<origin xyz="0 0 0.1"/><geometry>',
+            1,
+        )
+        with pytest.raises(UrdfError, match="multiple origin"):
+            parse_urdf(source)
+
     def test_disconnected_chain_rejected(self):
         joints = parse_urdf(TWO_LINK_URDF)
         with pytest.raises(UrdfError):
