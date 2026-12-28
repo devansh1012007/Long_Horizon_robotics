@@ -14,6 +14,7 @@ from rg_robot import (
 from rg_robot.adapters.esp32 import (
     Esp32RobotAdapter,
     PipeTransport,
+    SerialTransport,
     SimulatedEsp32Device,
 )
 from rg_robot.adapters.esp32 import protocol as P
@@ -251,6 +252,13 @@ class TestEsp32Protocol:
 # Simulated device + host adapter end-to-end (§17.2 fake hardware adapter)
 # --------------------------------------------------------------------------- #
 class TestEsp32AdapterEndToEnd:
+    def test_simulation_label_requires_in_memory_transport(self):
+        with pytest.raises(ValueError, match="in-memory PipeTransport"):
+            Esp32RobotAdapter(
+                SerialTransport("/dev/ttyUSB0"),
+                environment="esp32_protocol_simulation",
+            )
+
     def _make(self):
         profile = load_profile()
         host_end, device_end = PipeTransport.pair()
