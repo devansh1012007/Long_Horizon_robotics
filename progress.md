@@ -404,13 +404,13 @@ Active on `phase/m12-link-scene-clearance`, based on merged M11 commit
 
 ## Milestone 13 — bounded URDF mesh resource ingestion
 
-Active on \`phase/m13-urdf-mesh-resources\`, stacked directly on M12 draft PR #23
-head \`2f0f483c14d01f2cfe79e3cf5beb0512d68e8c36\`. M13 adds local mesh asset
+Active on `phase/m13-urdf-mesh-resources`, stacked directly on M12 draft PR #23
+head `2f0f483c14d01f2cfe79e3cf5beb0512d68e8c36`. M13 adds local mesh asset
 resolution without weakening the fail-closed behavior for unresolved geometry.
 
 - [x] Resolve relative mesh paths beneath the source URDF directory or an explicit resource root.
-- [x] Resolve \`package://\` URIs only through an explicit package-to-directory allow-list.
-- [x] Restrict absolute and \`file://\` paths to allow-listed roots; resolve symlinks before checking containment.
+- [x] Resolve `package://` URIs only through an explicit package-to-directory allow-list.
+- [x] Restrict absolute and `file://` paths to allow-listed roots; resolve symlinks before checking containment.
 - [x] Reject network URI schemes, remote file hosts, unsupported extensions, missing files and path escapes.
 - [x] Parse local OBJ and ASCII/binary STL vertex data without invoking shell commands or fetching remote assets.
 - [x] Enforce configurable file-size, vertex and face limits before creating collision bounds.
