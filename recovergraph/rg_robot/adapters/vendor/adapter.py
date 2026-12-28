@@ -114,10 +114,8 @@ class VendorSdkAdapter(RobotAdapter):
             raise AdapterError(f"vendor state omitted profile joints: {missing}")
         ordered = [by_name[name] for name in profile.joint_order]
         gripper = state.gripper
-        if capabilities.gripper and not isinstance(gripper, GripperReading):
-            raise AdapterError(
-                "vendor declares gripper capability but reports no GripperReading"
-            )
+        if gripper is not None and not isinstance(gripper, GripperReading):
+            raise AdapterError("vendor gripper telemetry must be a GripperReading or None")
         if gripper is not None:
             if not isinstance(gripper.state, str) or not gripper.state.strip():
                 raise AdapterError("vendor gripper state must be a non-empty string")
