@@ -270,6 +270,10 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if payload.explicit_confirmation is not True:
             raise HTTPException(status_code=400, detail="explicit arming confirmation is required")
         with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="a verified manipulation step is active")
             require_lease(handle, operator, payload.session_id)
             try:
                 handle.runtime.arm(operator, explicit_confirmation=True)
