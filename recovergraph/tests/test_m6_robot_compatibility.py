@@ -229,6 +229,71 @@ class TestProfileInterchangeAndValidation:
             RobotProfile.from_dict(data)
 
 
+class TestCapabilityManifestValidation:
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "joint_control",
+            "joint_feedback",
+            "cartesian_control",
+            "gripper",
+            "velocity_control",
+            "trajectory_buffering",
+            "emergency_stop_input",
+            "camera",
+        ],
+    )
+    @pytest.mark.parametrize("wire_value", ["false", "true", 0, 1, None])
+    def test_capability_deserialization_does_not_coerce_non_boolean_values(
+        self, field, wire_value
+    ):
+        payload = RobotCapabilities(
+            device_id="controller",
+            adapter="ros2",
+            actuator_count=6,
+        ).to_dict()
+        payload[field] = wire_value
+
+        with pytest.raises(ValueError, match=f"{field} must be a boolean"):
+            RobotCapabilities.from_dict(payload)
+
+    @pytest.mark.parametrize("count", [True, False, -1, 1.0, "6", None])
+    def test_capability_manifest_rejects_non_integer_actuator_counts(self, count):
+        payload = RobotCapabilities(
+            device_id="controller",
+            adapter="ros2",
+            actuator_count=6,
+        ).to_dict()
+        payload["actuator_count"] = count
+
+        with pytest.raises(ValueError, match="actuator_count must be a non-negative integer"):
+            RobotCapabilities.from_dict(payload)
+
+    def test_capability_constructor_rejects_truthy_non_boolean_feedback(self):
+        with pytest.raises(ValueError, match="joint_feedback must be a boolean"):
+            RobotCapabilities(
+                device_id="controller",
+                adapter="ros2",
+                actuator_count=6,
+                joint_feedback=1,
+            )
+
+    def test_capability_manifest_valid_round_trip_preserves_false_values(self):
+        original = RobotCapabilities(
+            device_id="controller",
+            adapter="ros2",
+            actuator_count=6,
+            joint_control=True,
+            joint_feedback=False,
+            emergency_stop_input=False,
+        )
+        restored = RobotCapabilities.from_dict(original.to_dict())
+
+        assert restored.to_dict() == original.to_dict()
+        assert restored.joint_feedback is False
+        assert restored.emergency_stop_input is False
+
+
 class TestRos2ControlAdapter:
     def test_connect_move_gripper_feedback_stop_and_disconnect(self):
         profile = load_profile(ROS2_PROFILE)
