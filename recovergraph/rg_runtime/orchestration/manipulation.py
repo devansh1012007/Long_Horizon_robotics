@@ -461,7 +461,11 @@ class ManipulationTaskManager:
                         if horizontal_supported and -0.005 <= vertical_gap <= 0.03:
                             facts.add(f"on({object_class},{region_class})")
 
-                table_z = float(self.runtime.profile.workspace.min[2])
+                table_z = float(getattr(
+                    self.runtime.safety_supervisor,
+                    "table_z",
+                    self.runtime.profile.workspace.min[2],
+                ))
                 object_bottom = float(object_position[2] - object_half[2])
                 workspace_min = np.asarray(self.runtime.profile.workspace.min, dtype=float)
                 workspace_max = np.asarray(self.runtime.profile.workspace.max, dtype=float)
