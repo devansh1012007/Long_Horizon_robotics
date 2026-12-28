@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -42,6 +43,7 @@ class _CancellationToken:
 
 
 _SUPPORTED_SKILLS = {"pick", "move", "place"}
+_SAFE_STEP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _ALLOWED_RECOVERIES = {
     "regrasp", "reobserve_retry_modified", "retry_modified",
     "reobserve_redetect", "correction_move", "regrasp_replace",
@@ -367,6 +369,12 @@ class ManipulationTaskManager:
             ids = [item.get("id") for item in raw_subgoals if isinstance(item, dict)]
             if len(ids) != len(raw_subgoals) or len(set(ids)) != len(ids):
                 raise ManipulationTaskError("task graph subgoal IDs must be unique")
+            if any(
+                not isinstance(identifier, str) or not _SAFE_STEP_ID.fullmatch(identifier)
+                for identifier in ids
+            ):
+                raise ManipulationTaskError(
+                    "subgoal IDs must be 1-64 URL-safe letters, digits, dots, underscores or hyphens")
             graph = TaskGraph.from_dict(graph_data)
         except ManipulationTaskError:
             raise
@@ -872,6 +880,7 @@ class ManipulationTaskManager:
                         )
                         if (
                             lift_track is None
+                            or lift_observation.observation_record_id is None
                             or getattr(lift_track, "class_name", None) != plan.expected_effect.class_name
                             or not math.isfinite(float(lift_track.confidence))
                             or float(lift_track.confidence) < self.verification_confidence
