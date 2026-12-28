@@ -75,6 +75,30 @@ class RobotCapabilities:
     emergency_stop_input: bool = False
     camera: bool = False
 
+    def __post_init__(self) -> None:
+        for name in ("device_id", "adapter", "protocol_version"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if (
+            isinstance(self.actuator_count, bool)
+            or not isinstance(self.actuator_count, int)
+            or self.actuator_count < 0
+        ):
+            raise ValueError("actuator_count must be a non-negative integer")
+        for name in (
+            "joint_control",
+            "joint_feedback",
+            "cartesian_control",
+            "gripper",
+            "velocity_control",
+            "trajectory_buffering",
+            "emergency_stop_input",
+            "camera",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be a boolean")
+
     def to_dict(self) -> dict:
         return {
             "device_id": self.device_id, "adapter": self.adapter,
@@ -92,18 +116,23 @@ class RobotCapabilities:
 
     @staticmethod
     def from_dict(d: dict) -> RobotCapabilities:
+        if not isinstance(d, dict):
+            raise ValueError("capability manifest must be an object")
+        # Preserve wire types: bool("false") is True in Python and can
+        # accidentally advertise physical feedback or an e-stop input.
         return RobotCapabilities(
-            device_id=d["device_id"], adapter=d["adapter"],
+            device_id=d["device_id"],
+            adapter=d["adapter"],
             protocol_version=d.get("protocol_version", "1.0"),
-            actuator_count=int(d.get("actuator_count", 0)),
-            joint_control=bool(d.get("joint_control", False)),
-            joint_feedback=bool(d.get("joint_feedback", False)),
-            cartesian_control=bool(d.get("cartesian_control", False)),
-            gripper=bool(d.get("gripper", False)),
-            velocity_control=bool(d.get("velocity_control", False)),
-            trajectory_buffering=bool(d.get("trajectory_buffering", False)),
-            emergency_stop_input=bool(d.get("emergency_stop_input", False)),
-            camera=bool(d.get("camera", False)),
+            actuator_count=d.get("actuator_count", 0),
+            joint_control=d.get("joint_control", False),
+            joint_feedback=d.get("joint_feedback", False),
+            cartesian_control=d.get("cartesian_control", False),
+            gripper=d.get("gripper", False),
+            velocity_control=d.get("velocity_control", False),
+            trajectory_buffering=d.get("trajectory_buffering", False),
+            emergency_stop_input=d.get("emergency_stop_input", False),
+            camera=d.get("camera", False),
         )
 
     def require(self, capability: str) -> None:
