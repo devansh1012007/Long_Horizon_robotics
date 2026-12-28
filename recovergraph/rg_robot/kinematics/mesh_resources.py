@@ -59,8 +59,14 @@ class MeshResourceResolver:
             if not isinstance(package_dirs, dict):
                 raise MeshResourceError("package_dirs must be a package-to-path mapping")
             for package, directory in package_dirs.items():
-                if not isinstance(package, str) or not package.strip():
-                    raise MeshResourceError("package names must be non-empty strings")
+                if (
+                    not isinstance(package, str)
+                    or not package.strip()
+                    or package.strip() != package
+                    or "/" in package
+                    or "\\" in package
+                ):
+                    raise MeshResourceError("package names must be simple non-empty identifiers")
                 if package in self.package_dirs:
                     raise MeshResourceError(f"duplicate package mapping {package!r}")
                 resolved_directory = self._directory(
@@ -76,6 +82,8 @@ class MeshResourceResolver:
     def _directory(value: str | Path | None, label: str) -> Path | None:
         if value is None:
             return None
+        if isinstance(value, str) and not value.strip():
+            raise MeshResourceError(f"{label} must not be empty")
         try:
             path = Path(value).expanduser().resolve(strict=True)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -282,6 +290,13 @@ class MeshResourceResolver:
                 face_count += len(fields) - 3
                 if face_count > self.max_faces:
                     raise MeshResourceError("mesh face count exceeds the configured limit")
+            elif fields[0] in {"o", "g", "s", "usemtl", "mtllib", "vt", "vn"}:
+                # Metadata and shading records do not change collision vertices.
+                continue
+            else:
+                raise MeshResourceError(
+                    f"unsupported OBJ record {fields[0]!r} on line {line_number}"
+                )
 
         if len(vertices) < 3 or face_count < 1:
             raise MeshResourceError("OBJ mesh must contain vertices and at least one face")
