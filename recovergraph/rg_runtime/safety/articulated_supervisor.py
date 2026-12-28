@@ -6,12 +6,13 @@ executor must request explicit approval for every trajectory; only an
 accepted trajectory may proceed to the adapter (§8.3). Rejections are
 visible in Robot Studio and persisted in the execution record.
 
-Checks implemented in v0.1 (§8.2 list): finite values, joint position /
-velocity limits, workspace bounds over the full sampled path, robot-to-
-object and robot-to-table clearance, stale perception, calibration
-version and hardware fault state. Link-level self-collision needs the
-collision geometry milestone and reports ``not_evaluated`` until then —
-never a silent pass.
+Checks implemented in the articulated runtime: finite values, joint
+position/velocity limits, workspace bounds, object/table clearance, stale
+perception, calibration version, hardware fault state and sampled link-level
+self-collision. Collision checks use conservative enclosing spheres for
+URDF sphere, cylinder and box primitives. Missing, partial or unsupported
+(mesh) geometry blocks motion by default; an explicit diagnostics-only
+compatibility option retains a visible ``not_evaluated`` verdict.
 """
 from __future__ import annotations
 
