@@ -454,6 +454,29 @@ class TestArticulatedSafetySupervisor:
         assert verdict.reason == "scene_collision_geometry_incomplete"
         assert "tool/tool-collision:mesh" in verdict.violations[0]["detail"]
 
+    def test_none_scene_object_name_is_not_treated_as_held(self):
+        profile = sweep_collision_profile()
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=scene_collision_kinematics(),
+            table_z=-0.1,
+        )
+        scene = SceneSnapshot(
+            objects=[(None, (0.0, 0.0, 0.0), 0.01)],
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 0.1],
+            [[0.0, 0.0], [0.0, 0.0]],
+        )
+        verdict = supervisor.review_trajectory(
+            trajectory, scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "invalid_scene_collision_geometry"
+
     def test_malformed_scene_object_record_fails_closed(self):
         profile = sweep_collision_profile()
         supervisor = ArticulatedSafetySupervisor(
