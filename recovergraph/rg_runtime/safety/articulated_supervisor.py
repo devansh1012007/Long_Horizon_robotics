@@ -20,6 +20,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from rg_motion.validation import validate_trajectory
+from rg_robot.kinematics.collision import (
+    inspect_self_collision,
+    sampled_trajectory_waypoints,
+)
 from rg_robot.kinematics.kinematics import Kinematics
 from rg_robot.profiles.robot_profile import RobotProfile
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
@@ -151,9 +155,22 @@ class ArticulatedSafetySupervisor:
                               f" != profile v{self.profile.calibration_version}"
                               f" — recalibrate or retire the scene (§5.3)"})
 
+        trajectory_samples: list[tuple[float, np.ndarray]] = []
+        if self.kinematics is not None:
+            try:
+                trajectory_samples = sampled_trajectory_waypoints(trajectory)
+            except ValueError as exc:
+                violations.append({
+                    "check": "trajectory_sampling_limit",
+                    "detail": str(exc),
+                })
+                verdict.reason = "trajectory_sampling_limit"
+                verdict.violations = violations
+                return verdict
+
         # Clearance checks need link geometry; FK gives link positions.
         if self.kinematics is not None and scene is not None:
-            for t, q in trajectory.waypoints():
+            for t, q in trajectory_samples:
                 links = self.kinematics.link_positions(q)
                 for name, obj_pos, obj_radius in scene.objects:
                     if name == scene.held:
@@ -174,7 +191,7 @@ class ArticulatedSafetySupervisor:
 
         # Table clearance: every link must stay above the table plane.
         if self.kinematics is not None:
-            for t, q in trajectory.waypoints():
+            for t, q in trajectory_samples:
                 for joint_name, pos in self.kinematics.link_positions(q).items():
                     if float(pos[2]) < self.table_z - 0.005:
                         violations.append({
@@ -183,8 +200,10 @@ class ArticulatedSafetySupervisor:
                                       f"t={t:.2f}",
                             "joint": joint_name, "sample_t": float(t)})
 
-        # Self-collision needs collision geometry (Milestone 1) — reported
-        # as not evaluated rather than silently passed (§8.2).
+        # Self-collision is checked only when every chain link has supported
+        # collision geometry. An entirely unmodelled profile remains explicit
+        # not_evaluated for backwards compatibility; a partial/mesh model
+        # blocks motion instead of implying that unchecked links are safe.
         if self.kinematics is None:
             violations.extend(v.to_dict() for v in soft)   # fail-closed
             violations.append({
@@ -192,6 +211,48 @@ class ArticulatedSafetySupervisor:
                 "detail": "not_evaluated: no kinematic/collision model "
                           "available for this profile (§8.2)"})
         else:
+            model = inspect_self_collision(
+                self.kinematics,
+                trajectory_samples[0][1],
+                margin_m=self.clearance_margin_m,
+            )
+            if not model.geometry_configured:
+                violations.append({
+                    "check": "self_collision",
+                    "detail": "not_evaluated: URDF has no link collision "
+                              "geometry (§8.2)",
+                })
+            elif not model.model_complete:
+                violations.append({
+                    "check": "self_collision_geometry_incomplete",
+                    "detail": (
+                        f"missing link geometry={list(model.missing_links)}; "
+                        f"unsupported geometry={list(model.unsupported_geometries)}"
+                    ),
+                })
+            else:
+                for sample_time, positions in trajectory_samples:
+                    result = inspect_self_collision(
+                        self.kinematics,
+                        positions,
+                        margin_m=self.clearance_margin_m,
+                    )
+                    if result.collisions:
+                        pair = result.collisions[0]
+                        violations.append({
+                            "check": "self_collision",
+                            "detail": (
+                                f"link {pair.link_a} ({pair.geometry_a}) "
+                                f"overlaps link {pair.link_b} ({pair.geometry_b}) "
+                                f"at t={sample_time:.3f}s: separation "
+                                f"{pair.separation_m:.4f} m is below "
+                                f"{pair.required_separation_m:.4f} m"
+                            ),
+                            "link_a": pair.link_a,
+                            "link_b": pair.link_b,
+                            "sample_t": sample_time,
+                        })
+                        break
             violations.extend(v.to_dict() for v in soft)
 
         verdict.violations = violations
