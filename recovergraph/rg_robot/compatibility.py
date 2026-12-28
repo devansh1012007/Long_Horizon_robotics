@@ -90,14 +90,19 @@ def build_compatibility_report(
         "ros2": {"hardware"},
         "vendor_sdk": {"hardware"},
     }.get(adapter_key, {"hardware"})
-    if (
+    if not adapter_key:
+        add(
+            "environment_mismatch",
+            "adapter identity is invalid; environment compatibility cannot be established",
+        )
+    elif (
         not isinstance(environment, str)
         or environment not in allowed_environments
     ):
         add(
             "environment_mismatch",
             f"environment {environment!r} is not valid for adapter "
-            f"{profile.robot.adapter!r}; expected one of "
+            f"{adapter_key!r}; expected one of "
             f"{sorted(allowed_environments)}",
         )
 
