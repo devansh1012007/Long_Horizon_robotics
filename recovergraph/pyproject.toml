@@ -20,6 +20,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff"]
 simulation = ["mujoco>=3.1"]
+hardware = ["pyserial>=3.5"]
+
+[project.scripts]
+recovergraph-runtime = "rg_runtime.local.cli:main"
 
 [tool.setuptools]
 packages = [
@@ -57,6 +61,7 @@ packages = [
   "rg_runtime.execution",
   "rg_runtime.telemetry",
   "rg_runtime.gateway",
+  "rg_runtime.local",
 ]
 
 [tool.pytest.ini_options]

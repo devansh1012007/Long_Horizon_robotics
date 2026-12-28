@@ -50,6 +50,28 @@ class SerialTransport(Transport):
         self.baud_rate = baud_rate
         self._serial = None
 
+    @staticmethod
+    def discover() -> list[dict]:
+        """List serial ports visible to this local runtime process."""
+        try:
+            from serial.tools import list_ports
+        except ImportError as exc:  # pragma: no cover - optional hardware extra
+            raise TransportError(
+                "pyserial is required for serial discovery (pip install pyserial)"
+            ) from exc
+        devices = []
+        for port in list_ports.comports():
+            devices.append({
+                "device": port.device,
+                "description": port.description,
+                "manufacturer": port.manufacturer,
+                "product": port.product,
+                "serial_number": port.serial_number,
+                "vid": port.vid,
+                "pid": port.pid,
+            })
+        return devices
+
     def open(self) -> None:
         try:
             import serial  # pyserial
@@ -77,8 +99,18 @@ class SerialTransport(Transport):
     def read_line(self, timeout: float | None = 1.0) -> str | None:
         if self._serial is None:
             raise TransportError("serial transport not open")
-        line = self._serial.readline()
-        return line.decode("utf-8").strip() if line else None
+        previous_timeout = self._serial.timeout
+        try:
+            self._serial.timeout = timeout
+            raw = self._serial.readline()
+        finally:
+            self._serial.timeout = previous_timeout
+        if not raw:
+            return None
+        try:
+            return raw.decode("utf-8").rstrip("\\r\\n")
+        except UnicodeDecodeError as exc:
+            raise TransportError("serial device emitted non-UTF-8 data") from exc
 
     @property
     def name(self) -> str:

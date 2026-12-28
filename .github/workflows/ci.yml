@@ -36,11 +36,31 @@ jobs:
         run: bunx prisma generate
       - name: Build
         run: bun run build
+
+  firmware:
+    name: ESP32 firmware (native protocol + PlatformIO build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Native protocol-core conformance
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/esp32_controller \
+            firmware/esp32_controller/tests/protocol_core_test.cpp \
+            -o /tmp/recovergraph-protocol-core-test
+          /tmp/recovergraph-protocol-core-test
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build default non-actuating ESP32 firmware
+        run: pio run -d firmware/esp32_controller
+
   container-build:
     name: Build engine and dashboard images (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    needs: [python, web]
+    needs: [python, web, firmware]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Build engine image

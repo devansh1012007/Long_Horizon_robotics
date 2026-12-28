@@ -31,6 +31,7 @@ _TRANSITIONS: dict = {
     ExecutionState.DISCONNECTED: {ExecutionState.CONNECTED},
     ExecutionState.CONNECTED: {ExecutionState.UNCONFIGURED,
                                ExecutionState.CALIBRATION_REQUIRED,
+                               ExecutionState.IDLE,
                                ExecutionState.DISCONNECTED,
                                ExecutionState.EMERGENCY_STOPPED},
     ExecutionState.UNCONFIGURED: {ExecutionState.CALIBRATION_REQUIRED,

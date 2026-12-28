@@ -1,0 +1,34 @@
+# Unapproved example only. Never use unchanged to authorize physical motion.
+robot_id: desktop-arm-001
+profile_version: 1
+calibration_version: 0
+commissioned: false
+approved_by: ""
+approved_at: ""
+expires_at: ""
+
+checks:
+  mechanical_mount_secure: false
+  power_interlock_verified: false
+  actuator_mapping_verified: false
+  joint_zeroes_verified: false
+  joint_limits_verified: false
+  stop_behavior_verified: false
+  physical_estop_verified: false
+  workspace_limits_verified: false
+  operator_supervision_available: false
+
+camera_feed_verified: false
+camera_calibration_verified: false
+
+# Must be the verified initial state, not an assumed zero pose.
+initial_joint_positions_rad:
+  base_joint: 0.0
+  shoulder_joint: 0.0
+  elbow_joint: 0.0
+  wrist_joint_1: 0.0
+  wrist_joint_2: 0.0
+  wrist_joint_3: 0.0
+
+# PWM endpoints, PWM frequency and GPIO pins are intentionally not supplied.
+# The generation tool requires measured endpoints and board-validated pins.
