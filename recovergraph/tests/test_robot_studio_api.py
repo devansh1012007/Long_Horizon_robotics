@@ -1475,5 +1475,4 @@ class TestVerifiedManipulationTasks:
         assert len(adapter.commands) == 1
         assert adapter.stop_count >= 1
         assert adapter.connected is True
-        assert registry_state := True
 
