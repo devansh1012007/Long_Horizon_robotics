@@ -184,9 +184,13 @@ class TestKinematics:
 
     def test_urdf_collision_geometry_rejects_duplicate_geometry_elements(self):
         source = COLLISION_URDF.replace(
-            '<geometry><sphere radius="0.05"/></geometry>',
-            '<geometry><sphere radius="0.05"/></geometry>'
-            '<geometry><sphere radius="0.02"/></geometry>',
+            '    <collision name="base-sphere"><geometry>\n'
+            '      <sphere radius="0.05"/>\n'
+            '    </geometry></collision>',
+            '    <collision name="base-sphere"><geometry>\n'
+            '      <sphere radius="0.05"/>\n'
+            '    </geometry><geometry><sphere radius="0.02"/>'
+            '</geometry></collision>',
             1,
         )
         with pytest.raises(UrdfError, match="exactly one geometry"):
