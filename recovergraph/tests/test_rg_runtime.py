@@ -288,6 +288,23 @@ class TestArticulatedSafetySupervisor:
         assert verdict.reason == "self_collision_geometry_incomplete"
         assert "tool" in verdict.violations[0]["detail"]
 
+    def test_sampling_budget_exhaustion_fails_closed(self):
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 1001.0],
+            [[0.0, np.pi / 2.0], [0.0, -np.pi / 2.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            sweep_collision_profile(),
+            kinematics=sweep_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        verdict = supervisor.review_trajectory(trajectory, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "trajectory_sampling_limit"
+        assert "more than 50000 samples" in verdict.violations[0]["detail"]
+
     def test_mid_trajectory_self_collision_is_detected(self):
         trajectory = JointTrajectory(
             ["j1", "j2"],
