@@ -25,6 +25,10 @@ def _build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     verify = commands.add_parser("verify", help="verify JSONL integrity without executing anything")
     verify.add_argument("path", help="path to an execution-ledger JSONL file")
+    verify.add_argument(
+        "--expected-chain-tip",
+        help="independently stored SHA-256 tip; detects deletion of complete trailing rows",
+    )
 
     replay = commands.add_parser(
         "replay",
@@ -32,6 +36,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     replay.add_argument("path", help="path to an execution-ledger JSONL file")
     replay.add_argument("--execution-id", help="show only this execution ID")
+    replay.add_argument(
+        "--expected-chain-tip",
+        help="independently stored SHA-256 tip; detects deletion of complete trailing rows",
+    )
     return parser
 
 
@@ -47,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        report = verify_jsonl(Path(args.path))
+        report = verify_jsonl(Path(args.path), expected_chain_tip=args.expected_chain_tip)
         if args.command == "verify":
             _emit({"verification": report.to_dict()})
             return _exit_code(report.status)

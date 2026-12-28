@@ -252,6 +252,6 @@ physical commissioning or automatic motion replay.
 
 - A pure legacy file is readable but not cryptographically verified. The verifier never upgrades historical rows to verified.
 - A mixed legacy/sealed file reports legacy_unsealed; its newly sealed suffix is verified against an anchor derived from the exact legacy prefix bytes.
-- The chain detects row/content modification, deletion, reordering and truncation after sealing. It cannot prevent an attacker with write access from rewriting the whole file and constructing a new chain.
+- The chain detects row/content modification, deletion/reordering within the chain and partial-line truncation. Complete trailing-row deletion is detectable only when verify is given an independently stored expected chain tip. It cannot prevent an attacker with write access from rewriting the whole file and constructing a new chain.
 - This is not a digital signature, authenticated timestamp, WORM store or remote audit service. Independent retention/signing of the chain tip is a future trust-anchor feature.
 - Replay means chronological inspection of recorded events only. It does not execute commands or reproduce robot motion.

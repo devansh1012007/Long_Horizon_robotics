@@ -210,7 +210,7 @@ Milestone 4 (Robot Studio frontend and visual viewer), Milestone 5
 Newly appended runtime JSONL records use a SHA-256 hash chain. Verify a ledger
 without opening a robot adapter or issuing commands:
 
-    recovergraph-ledger verify recovergraph-execution.jsonl
+    recovergraph-ledger verify recovergraph-execution.jsonl --expected-chain-tip SHA256_TIP
     recovergraph-ledger replay recovergraph-execution.jsonl --execution-id EXECUTION_ID
 
 Replay is a chronological, read-only inspection of recorded events. It does
@@ -220,8 +220,11 @@ are not cryptographically sealed, and 1 means the file is invalid or cannot be
 read. Existing legacy JSONL remains readable; new sealed rows are anchored to
 the exact legacy prefix, which is still explicitly reported as unsealed.
 
-The hash chain detects modified, deleted, reordered and truncated rows. It is
-not a digital signature or remote trust anchor: an attacker able to rewrite
-the entire file can construct a new chain. Export or sign the reported chain
-tip in an independently controlled system when external tamper evidence is
-required.
+The hash chain detects modified rows, deletion or reordering within a sealed
+chain, and partial final-line truncation. Without an independently stored
+expected tip, deleting complete trailing rows leaves a valid prefix and cannot
+be detected. Supply a previously exported tip with --expected-chain-tip to
+detect that case. This is not a digital signature or remote trust anchor: an
+attacker able to rewrite the entire file can construct a new chain. Keep the
+expected tip in an independently controlled system for external tamper
+evidence.

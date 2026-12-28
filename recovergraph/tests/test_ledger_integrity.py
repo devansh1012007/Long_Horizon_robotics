@@ -216,3 +216,43 @@ def test_cli_replay_refuses_invalid_ledger(tmp_path, capsys):
     assert output["events"] == []
     assert output["motion_executed"] is False
     assert output["verification"]["status"] == "invalid"
+
+
+def test_expected_chain_tip_detects_complete_trailing_row_deletion(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    append_jsonl(path, [make_entry("step-1"), make_entry("step-2")])
+    original_tip = verify_jsonl(path).chain_tip
+    original_rows = path.read_text().splitlines()
+
+    # Without an out-of-band checkpoint the surviving prefix is internally valid.
+    path.write_text(original_rows[0] + "\n")
+    assert verify_jsonl(path).status == "verified"
+
+    report = verify_jsonl(path, expected_chain_tip=original_tip)
+    assert report.status == "invalid"
+    assert "independently stored expected value" in report.error
+
+
+def test_expected_chain_tip_must_be_sha256_hex(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    append_jsonl(path, [make_entry("step-1")])
+    with pytest.raises(ValueError, match="expected_chain_tip"):
+        verify_jsonl(path, expected_chain_tip="not-a-digest")
+
+
+def test_cli_expected_tip_detects_suffix_deletion(tmp_path, capsys):
+    path = tmp_path / "ledger.jsonl"
+    append_jsonl(path, [make_entry("step-1"), make_entry("step-2")])
+    original_tip = verify_jsonl(path).chain_tip
+    rows = path.read_text().splitlines()
+    path.write_text(rows[0] + "\n")
+
+    assert main([
+        "verify",
+        str(path),
+        "--expected-chain-tip",
+        original_tip,
+    ]) == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["verification"]["status"] == "invalid"
+    assert "independently stored expected value" in output["verification"]["error"]

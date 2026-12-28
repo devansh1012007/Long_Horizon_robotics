@@ -18,9 +18,12 @@ New rows include:
   entry_hash itself. Canonicalization sorts object keys, uses compact JSON
   separators, preserves Unicode and rejects NaN/Infinity.
 
-This binds row content and append order. A changed field, removed row,
-reordered row, invalid sequence, partial final line or invalid previous-hash
-link is reported as invalid. Append operations refuse to extend invalid logs.
+This binds row content and append order. A changed field, deletion or
+reordering inside a sealed chain, invalid sequence, partial final line or
+invalid previous-hash link is reported as invalid. Append operations refuse
+to extend invalid logs. Deleting one or more complete trailing rows leaves a
+valid prefix unless the operator supplies an independently stored expected
+chain tip.
 
 ## Legacy migration
 
@@ -36,7 +39,7 @@ integrity versions are rejected.
 
 ## Commands
 
-    recovergraph-ledger verify path/to/execution.jsonl
+    recovergraph-ledger verify path/to/execution.jsonl --expected-chain-tip SHA256_TIP
     recovergraph-ledger replay path/to/execution.jsonl
     recovergraph-ledger replay path/to/execution.jsonl --execution-id EXECUTION_ID
 
@@ -50,11 +53,11 @@ legacy-unsealed file, and 1 for malformed, corrupt or unreadable input.
 ## Trust boundary
 
 SHA-256 chaining is tamper-evident only relative to a trusted copy of the
-expected chain tip. A party able to rewrite the entire file can recompute every
-hash. This milestone does not add digital signatures, trusted timestamps,
-remote anchoring, WORM retention or multi-process locking. Operators requiring
-stronger non-repudiation must export/sign the chain tip into an independently
-controlled system.
+expected chain tip. Keep the tip from a previous verification in a separate,
+independently controlled system and pass it with --expected-chain-tip to detect
+complete trailing-row deletion. A party able to rewrite the entire file can
+recompute every hash. This milestone does not add digital signatures, trusted
+timestamps, remote anchoring, WORM retention or multi-process locking.
 
 The hash chain protects append-only bytes; it does not prove that sensor
 observations were truthful, that a device physically executed a command, or

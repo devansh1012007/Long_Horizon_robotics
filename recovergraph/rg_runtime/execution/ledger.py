@@ -222,7 +222,36 @@ def _invalid_report(
     )
 
 
-def verify_jsonl(path: str | Path) -> LedgerVerification:
+def _apply_expected_tip(
+    report: LedgerVerification,
+    expected_chain_tip: str | None,
+) -> LedgerVerification:
+    if expected_chain_tip is None:
+        return report
+    if not isinstance(expected_chain_tip, str) or not _HASH_RE.fullmatch(expected_chain_tip):
+        raise ValueError("expected_chain_tip must be a lowercase SHA-256 hex digest")
+    if report.status == "invalid":
+        return report
+    if hmac.compare_digest(report.chain_tip, expected_chain_tip):
+        return report
+    return LedgerVerification(
+        status="invalid",
+        chain_valid=False,
+        fully_verified=False,
+        line_count=report.line_count,
+        sealed_entries=report.sealed_entries,
+        legacy_entries=report.legacy_entries,
+        chain_tip=report.chain_tip,
+        error_line=report.line_count or None,
+        error="chain_tip does not match the independently stored expected value",
+    )
+
+
+def verify_jsonl(
+    path: str | Path,
+    *,
+    expected_chain_tip: str | None = None,
+) -> LedgerVerification:
     """Verify a ledger without loading adapters or issuing robot commands.
 
     Legacy rows are readable but remain unsealed. When sealed rows follow a
@@ -231,7 +260,7 @@ def verify_jsonl(path: str | Path) -> LedgerVerification:
     """
     data = Path(path).expanduser().read_bytes()
     if not data:
-        return LedgerVerification(
+        return _apply_expected_tip(LedgerVerification(
             status="empty",
             chain_valid=True,
             fully_verified=False,
@@ -239,7 +268,7 @@ def verify_jsonl(path: str | Path) -> LedgerVerification:
             sealed_entries=0,
             legacy_entries=0,
             chain_tip=GENESIS_HASH,
-        )
+        ), expected_chain_tip)
 
     raw_lines = data.splitlines(keepends=True)
     if not data.endswith(b"\n"):
@@ -374,7 +403,7 @@ def verify_jsonl(path: str | Path) -> LedgerVerification:
         previous_hash = claimed_entry_hash
 
     if legacy_entries:
-        return LedgerVerification(
+        report = LedgerVerification(
             status="legacy_unsealed",
             chain_valid=sealed_entries > 0,
             fully_verified=False,
@@ -383,15 +412,17 @@ def verify_jsonl(path: str | Path) -> LedgerVerification:
             legacy_entries=legacy_entries,
             chain_tip=previous_hash,
         )
-    return LedgerVerification(
-        status="verified",
-        chain_valid=True,
-        fully_verified=True,
-        line_count=len(raw_lines),
-        sealed_entries=sealed_entries,
-        legacy_entries=0,
-        chain_tip=previous_hash,
-    )
+    else:
+        report = LedgerVerification(
+            status="verified",
+            chain_valid=True,
+            fully_verified=True,
+            line_count=len(raw_lines),
+            sealed_entries=sealed_entries,
+            legacy_entries=0,
+            chain_tip=previous_hash,
+        )
+    return _apply_expected_tip(report, expected_chain_tip)
 
 
 def append_jsonl(path: str | Path, entries: Iterable[HardwareLedgerEntry]) -> int:
@@ -478,8 +509,12 @@ class ExecutionLedger:
         return append_jsonl(path, self.entries)
 
     @staticmethod
-    def verify_jsonl(path) -> LedgerVerification:
-        return verify_jsonl(path)
+    def verify_jsonl(
+        path,
+        *,
+        expected_chain_tip: str | None = None,
+    ) -> LedgerVerification:
+        return verify_jsonl(path, expected_chain_tip=expected_chain_tip)
 
     @staticmethod
     def load_jsonl(path) -> ExecutionLedger:
