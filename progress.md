@@ -331,7 +331,7 @@ Active on \`phase/m9-crash-safe-task-persistence\`, based on M8 merge commit
 
 ## Milestone 10 — exclusive local hardware runtime ownership
 
-Active on \`phase/m10-exclusive-hardware-runtime\`, based on M9 merge commit
+Merged as PR #21 from \`phase/m10-exclusive-hardware-runtime\`, based on M9 merge commit
 \`d25b9ed6d69f1587e983d841e922af04fe9e3f59\`.
 
 - [x] Add a non-blocking OS advisory lock keyed by robot ID for hardware runtimes.
