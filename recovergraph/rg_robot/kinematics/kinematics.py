@@ -121,9 +121,14 @@ class Kinematics:
                 T = T @ joint_transform(joint, 0.0)
         return T
 
-    def link_positions(self, q) -> dict:
-        """World position of every joint frame (for clearance checks, §8.2)."""
-        out: dict[str, np.ndarray] = {}
+    def link_transforms(self, q) -> dict[str, np.ndarray]:
+        """World transforms for the base and each child link in the chain."""
+        q = np.asarray(q, float)
+        if q.shape != (len(self.movable),):
+            raise ValueError(
+                f"q must have {len(self.movable)} entries (chain joints: "
+                f"{[j.name for j in self.movable]})")
+        out: dict[str, np.ndarray] = {self.chain.base_link: np.eye(4)}
         T = np.eye(4)
         i = 0
         for joint in self.chain.joints:
@@ -132,8 +137,16 @@ class Kinematics:
                 i += 1
             else:
                 T = T @ joint_transform(joint, 0.0)
-            out[joint.name] = T[:3, 3].copy()
+            out[joint.child] = T.copy()
         return out
+
+    def link_positions(self, q) -> dict:
+        """World position of every joint frame (for clearance checks, §8.2)."""
+        transforms = self.link_transforms(q)
+        return {
+            joint.name: transforms[joint.child][:3, 3].copy()
+            for joint in self.chain.joints
+        }
 
     def ee_position(self, q) -> np.ndarray:
         return self.fk(q)[:3, 3]
