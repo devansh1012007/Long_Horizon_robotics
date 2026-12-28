@@ -1422,7 +1422,7 @@ class TestVerifiedManipulationTasks:
             json=payload,
         )
         assert malformed.status_code == 422
-        assert "invalid step plan" in malformed.json()["detail"]
+        assert "args/pre/eff have invalid types" in malformed.json()["detail"]
         assert adapter.commands == []
         assert adapter.gripper_commands == []
 
