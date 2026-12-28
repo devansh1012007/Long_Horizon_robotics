@@ -335,6 +335,38 @@ class TestRos2ControlAdapter:
         assert adapter.get_capabilities().emergency_stop_input is False
         adapter.disconnect()
 
+    @pytest.mark.parametrize("timestamp_offset_s", [1.0, -1.0])
+    def test_stale_or_future_estop_sample_sets_a_runtime_fault(self, timestamp_offset_s):
+        profile = load_profile(ROS2_PROFILE)
+        adapter = Ros2Adapter(FakeRos2Transport(), joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            # The fake transport initially publishes a healthy deasserted
+            # input. Simulate a monitor that stops updating or jumps ahead.
+            adapter._estop_timestamp = time.time() - timestamp_offset_s
+            state = adapter.get_robot_state()
+
+            assert state.emergency_stop is False
+            assert state.fault_active is True
+            assert "emergency-stop monitor" in state.fault_reason
+            assert adapter.get_capabilities().emergency_stop_input is False
+        finally:
+            adapter.disconnect()
+
+    def test_fresh_asserted_estop_remains_distinct_from_monitor_loss(self):
+        profile = load_profile(ROS2_PROFILE)
+        adapter = Ros2Adapter(FakeRos2Transport(), joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            adapter._on_estop(True)
+            state = adapter.get_robot_state()
+
+            assert state.emergency_stop is True
+            assert state.fault_active is False
+            assert adapter.get_capabilities().emergency_stop_input is True
+        finally:
+            adapter.disconnect()
+
     def test_missing_gripper_action_is_a_disabled_feature_not_fake_support(self):
         data = load_profile(ROS2_PROFILE).to_dict()
         data["communication"]["gripper_action"] = None
