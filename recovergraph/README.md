@@ -248,3 +248,15 @@ the ledger host; storing all three together provides no protection against
 replacement by the same attacker. See
 [the M8 security and operations guide](docs/robotics/signed-ledger-checkpoints.md)
 for key custody and trust boundaries.
+
+
+## Crash-safe Robot Studio task persistence (M9)
+
+When a per-robot execution ledger path is configured, Robot Studio now uses a
+separate SQLite task journal for task definitions, state snapshots and
+revisioned transition events. The journal is not a motion queue: after a
+process restart, in-flight steps are marked \`recovery_required\` and
+previously verified effects in unfinished tasks become \`stale\`. Operators
+must obtain fresh camera/robot observations and explicitly revalidate before
+continuing. No task is automatically resumed. See
+[the M9 persistence and recovery design](docs/robotics/crash-safe-task-persistence.md).

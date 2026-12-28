@@ -88,10 +88,18 @@ class RobotStudioHandle:
     def __post_init__(self) -> None:
         self._load_kinematics()
         if self.manipulation_manager is None:
+            task_store_path = (
+                self.runtime.ledger_path.with_name(
+                    f"{self.runtime.ledger_path.stem}.tasks.sqlite3"
+                )
+                if self.runtime.ledger_path is not None else None
+            )
             self.manipulation_manager = ManipulationTaskManager(
                 self.runtime,
                 self.perception,
                 perception_lock=self.perception_lock,
+                task_store_path=task_store_path,
+                robot_id=self.robot_id,
             )
 
     def lease_view(self) -> dict | None:

@@ -706,6 +706,8 @@ def make_manipulation_fixture(observations, tmp_path):
         perception_lock=handle.perception_lock,
         verification_confidence=0.90,
         observation_max_age_s=0.5,
+        task_store_path=handle.runtime.ledger_path.with_suffix(".tasks.sqlite3"),
+        robot_id=handle.robot_id,
     )
     connected = client.post(
         "/api/v1/robots/studio-test-arm/connect", headers=headers())
@@ -2131,3 +2133,212 @@ class TestRobotProfileInterchange:
             headers=headers("unknown-user"),
             json={"profile": make_profile().to_dict()},
         ).status_code == 401
+
+
+
+class TestCrashSafeTaskPersistence:
+    def _create_persisted_task(self, tmp_path):
+        client, adapter, registry, _ = make_manipulation_fixture([
+            FakePersistedObservation(z=0.02, record_id="obs-before"),
+            FakePersistedObservation(z=0.02, record_id="obs-grasped"),
+            FakePersistedObservation(z=0.09, record_id="obs-after"),
+        ], tmp_path)
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=make_pick_task_payload(),
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        handle = registry.get("studio-test-arm", "operator-a")
+        return client, adapter, handle, task_id
+
+    def test_task_definition_and_history_are_durable(self, tmp_path):
+        client, _, handle, task_id = self._create_persisted_task(tmp_path)
+
+        task = client.get(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}",
+            headers=headers(),
+        )
+        assert task.status_code == 200
+        assert task.json()["persistence"]["durable"] is True
+        assert task.json()["persistence"]["revision"] == 1
+
+        history = client.get(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/history",
+            headers=headers(),
+        )
+        assert history.status_code == 200
+        assert history.json()["durable"] is True
+        assert [event["event_type"] for event in history.json()["events"]] == [
+            "task_created"
+        ]
+
+        from rg_runtime.orchestration import ManipulationTaskManager
+        restarted = ManipulationTaskManager(
+            handle.runtime,
+            handle.perception,
+            perception_lock=handle.perception_lock,
+            task_store_path=handle.runtime.ledger_path.with_suffix(".tasks.sqlite3"),
+            robot_id=handle.robot_id,
+        )
+        restored = restarted.get_task("operator-a", task_id)
+        assert restored["task_id"] == task_id
+        assert restored["steps"][0]["status"] == "pending"
+        assert restored["persistence"]["durable"] is True
+        assert restored["status"] == "interrupted"
+
+    def test_restart_marks_inflight_step_recovery_required_without_motion(self, tmp_path):
+        _, adapter, handle, task_id = self._create_persisted_task(tmp_path)
+        manager = handle.manipulation_manager
+        run = manager._get("operator-a", task_id)
+        run.steps["pick-red"].status = "executing"
+        run.steps["pick-red"].attempts = 1
+        run.status = "running"
+        manager._persist_run(
+            run,
+            "step_execution_started",
+            {"step_id": "pick-red", "motion_resumed": False},
+        )
+        original_commands = len(adapter.commands)
+        original_gripper_commands = len(adapter.gripper_commands)
+
+        from rg_runtime.orchestration import ManipulationTaskManager
+        restarted = ManipulationTaskManager(
+            handle.runtime,
+            handle.perception,
+            perception_lock=handle.perception_lock,
+            task_store_path=handle.runtime.ledger_path.with_suffix(".tasks.sqlite3"),
+            robot_id=handle.robot_id,
+        )
+        restored = restarted.get_task("operator-a", task_id)
+        assert restored["status"] == "interrupted"
+        assert restored["steps"][0]["status"] == "recovery_required"
+        assert restored["steps"][0]["last_outcome"]["reason"] == "runtime_restarted_during_step"
+        assert restored["steps"][0]["last_outcome"]["motion_resumed"] is False
+        assert len(adapter.commands) == original_commands
+        assert len(adapter.gripper_commands) == original_gripper_commands
+        assert restarted.get_task_history("operator-a", task_id)[-1]["event_type"] == "runtime_restart_interrupted"
+
+    def test_restart_marks_previous_verified_effect_stale(self, tmp_path):
+        _, adapter, handle, task_id = self._create_persisted_task(tmp_path)
+        manager = handle.manipulation_manager
+        run = manager._get("operator-a", task_id)
+        run.steps["pick-red"].status = "verified"
+        run.status = "running"
+        manager._persist_run(run, "step_effect_verified", {"step_id": "pick-red"})
+        original_commands = len(adapter.commands)
+
+        from rg_runtime.orchestration import ManipulationTaskManager
+        restarted = ManipulationTaskManager(
+            handle.runtime,
+            handle.perception,
+            perception_lock=handle.perception_lock,
+            task_store_path=handle.runtime.ledger_path.with_suffix(".tasks.sqlite3"),
+            robot_id=handle.robot_id,
+        )
+        restored = restarted.get_task("operator-a", task_id)
+        assert restored["status"] == "interrupted"
+        assert restored["steps"][0]["status"] == "stale"
+        assert restored["persistence"]["recovery_required_after_restart"] is True
+        assert len(adapter.commands) == original_commands
+
+
+def test_task_history_api_is_tenant_scoped(tmp_path):
+    client, _, _, task_id = TestCrashSafeTaskPersistence()._create_persisted_task(tmp_path)
+    response = client.get(
+        f"/api/v1/robots/studio-test-arm/tasks/{task_id}/history",
+        headers=headers("operator-b"),
+    )
+    assert response.status_code == 404
+
+
+
+
+
+def test_task_execution_is_blocked_when_inflight_state_cannot_be_persisted(tmp_path, monkeypatch):
+    from rg_runtime.orchestration.task_store import TaskStoreError
+
+    client, adapter, registry, session_id = make_manipulation_fixture([
+        FakePersistedObservation(z=0.02, record_id="obs-before"),
+        FakePersistedObservation(z=0.02, record_id="obs-grasped"),
+        FakePersistedObservation(z=0.09, record_id="obs-after"),
+    ], tmp_path)
+    created = client.post(
+        "/api/v1/robots/studio-test-arm/tasks",
+        headers=headers(),
+        json=make_pick_task_payload(),
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["task_id"]
+    handle = registry.get("studio-test-arm", "operator-a")
+    manager = handle.manipulation_manager
+    original_persist = manager._persist_run
+
+    def fail_started(run, event_type, event_payload=None):
+        if event_type == "step_execution_started":
+            raise TaskStoreError("simulated SQLite write failure")
+        return original_persist(run, event_type, event_payload)
+
+    monkeypatch.setattr(manager, "_persist_run", fail_started)
+    response = client.post(
+        f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/pick-red/execute",
+        headers=headers(),
+        json={"session_id": session_id, "explicit_confirmation": True},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "blocked"
+    assert response.json()["steps"][0]["status"] == "blocked"
+    assert not adapter.commands
+    assert not adapter.gripper_commands
+    assert handle.runtime.state_machine.state.value == "idle"
+    snapshot = manager.get_task("operator-a", task_id)
+    assert snapshot["status"] == "blocked"
+    assert snapshot["steps"][0]["status"] == "blocked"
+
+
+
+def test_create_task_storage_failure_does_not_register_volatile_task(tmp_path, monkeypatch):
+    from rg_runtime.orchestration.task_store import TaskStoreError
+
+    client, _, registry, _ = make_manipulation_fixture([
+        FakePersistedObservation(z=0.02, record_id="obs-before"),
+    ], tmp_path)
+    handle = registry.get("studio-test-arm", "operator-a")
+    manager = handle.manipulation_manager
+
+    def fail_save(**kwargs):
+        raise TaskStoreError("simulated SQLite create failure")
+
+    monkeypatch.setattr(manager.task_store, "save_task", fail_save)
+    response = client.post(
+        "/api/v1/robots/studio-test-arm/tasks",
+        headers=headers(),
+        json=make_pick_task_payload(),
+    )
+    assert response.status_code == 503
+    assert "task state storage" in response.text
+    assert manager.list_tasks("operator-a") == []
+
+
+def test_restart_reconciles_blocked_task_verified_steps_as_stale(tmp_path):
+    _, adapter, handle, task_id = TestCrashSafeTaskPersistence()._create_persisted_task(tmp_path)
+    manager = handle.manipulation_manager
+    run = manager._get("operator-a", task_id)
+    run.steps["pick-red"].status = "verified"
+    run.status = "blocked"
+    manager._persist_run(run, "task_blocked_after_partial_execution", {"step_id": "pick-red"})
+    original_commands = len(adapter.commands)
+
+    from rg_runtime.orchestration import ManipulationTaskManager
+    restarted = ManipulationTaskManager(
+        handle.runtime,
+        handle.perception,
+        perception_lock=handle.perception_lock,
+        task_store_path=handle.runtime.ledger_path.with_suffix(".tasks.sqlite3"),
+        robot_id=handle.robot_id,
+    )
+    restored = restarted.get_task("operator-a", task_id)
+    assert restored["status"] == "interrupted"
+    assert restored["steps"][0]["status"] == "stale"
+    assert len(adapter.commands) == original_commands

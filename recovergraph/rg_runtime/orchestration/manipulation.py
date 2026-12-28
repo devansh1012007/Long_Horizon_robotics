@@ -7,6 +7,8 @@ a second explicit operator approval and a separately supplied trajectory.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import re
@@ -29,6 +31,7 @@ from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime.execution.ledger import HardwareLedgerEntry, LedgerStage
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
 from rg_runtime.local.runtime import RuntimeInterlockError, RuntimeStateError
+from .task_store import TaskRunStore, TaskStoreError
 
 
 class ManipulationTaskError(ValueError):
@@ -110,6 +113,9 @@ class TaskRun:
     active_invariants: set[str] = field(default_factory=set)
     violated_invariants: set[str] = field(default_factory=set)
     last_failure: dict | None = None
+    definition: dict = field(default_factory=dict)
+    profile_digest: str = ""
+    revision: int = 0
 
 
 class ManipulationTaskManager:
@@ -128,6 +134,8 @@ class ManipulationTaskManager:
         max_trajectory_points: int = 2001,
         max_task_subgoals: int = 128,
         max_task_edges: int = 256,
+        task_store_path: str | os.PathLike | None = None,
+        robot_id: str | None = None,
     ):
         for name, value in (
             ("verification_confidence", verification_confidence),
@@ -155,8 +163,194 @@ class ManipulationTaskManager:
         self.max_task_subgoals = max_task_subgoals
         self.max_task_edges = max_task_edges
         self._runs: dict[str, TaskRun] = {}
+        self._archived_tasks: list[dict] = []
         self._lock = threading.RLock()
         self._stop_generation = 0
+        self.robot_id = robot_id or runtime.profile.robot.id
+        if self.robot_id != runtime.profile.robot.id:
+            raise ValueError("task manager robot_id must match the selected runtime profile")
+        self.task_store = (
+            TaskRunStore(task_store_path, robot_id=self.robot_id)
+            if task_store_path is not None else None
+        )
+        self._profile_digest = hashlib.sha256(
+            json.dumps(
+                runtime.profile.to_dict(),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        if self.task_store is not None:
+            self._restore_tasks()
+
+    def _persist_run(
+        self,
+        run: TaskRun,
+        event_type: str,
+        event_payload: dict | None = None,
+    ) -> None:
+        if self.task_store is None:
+            return
+        snapshot = {
+            "schema_version": 1,
+            "robot_id": self.robot_id,
+            "profile_digest": run.profile_digest,
+            "task_id": run.task_id,
+            "owner_id": run.owner_id,
+            "definition": run.definition,
+            "created_at": run.created_at,
+            "status": run.status,
+            "steps": {
+                step_id: {
+                    "status": state.status,
+                    "attempts": state.attempts,
+                    "recovery_attempts": state.recovery_attempts,
+                    "last_outcome": state.last_outcome,
+                    "last_recovery": state.last_recovery,
+                }
+                for step_id, state in run.steps.items()
+            },
+            "loop_guard": run.loop_guard,
+            "invariant_sources": run.invariant_sources,
+            "active_invariants": sorted(run.active_invariants),
+            "violated_invariants": sorted(run.violated_invariants),
+            "last_failure": run.last_failure,
+        }
+        run.revision = self.task_store.save_task(
+            task_id=run.task_id,
+            owner_id=run.owner_id,
+            snapshot=snapshot,
+            expected_revision=run.revision,
+            event_type=event_type,
+            event_payload=event_payload or {},
+        )
+
+    def _restore_tasks(self) -> None:
+        """Restore definitions without reissuing commands after a process restart."""
+        if self.task_store is None:
+            return
+        for record in self.task_store.load_tasks():
+            snapshot = record["snapshot"]
+            definition = snapshot.get("definition")
+            if (
+                snapshot.get("profile_digest") != self._profile_digest
+                or snapshot.get("robot_id") != self.robot_id
+                or not isinstance(definition, dict)
+                or not isinstance(definition.get("task_graph"), dict)
+                or not isinstance(definition.get("step_plans"), dict)
+            ):
+                self._archived_tasks.append({
+                    "task_id": record["task_id"],
+                    "owner_id": record["owner_id"],
+                    "status": "blocked",
+                    "created_at": record["created_at"],
+                    "steps": [],
+                    "verified_steps": [],
+                    "stale_steps": [],
+                    "last_failure": {
+                        "reason": "stored_task_profile_or_definition_mismatch",
+                        "detail": "task is retained in history but cannot be attached to the current runtime profile",
+                    },
+                    "persistence": {
+                        "durable": True,
+                        "revision": record["revision"],
+                        "archived": True,
+                    },
+                })
+                continue
+
+            self.create_task(
+                record["owner_id"],
+                definition["task_graph"],
+                definition["step_plans"],
+                _task_id=record["task_id"],
+                _persist=False,
+            )
+            run = self._runs[record["task_id"]]
+            run.created_at = float(snapshot.get("created_at", record["created_at"]))
+            run.revision = int(record["revision"])
+            persisted_steps = snapshot.get("steps")
+            if not isinstance(persisted_steps, dict) or set(persisted_steps) != set(run.steps):
+                self._archived_tasks.append({
+                    "task_id": run.task_id,
+                    "owner_id": run.owner_id,
+                    "status": "blocked",
+                    "created_at": run.created_at,
+                    "steps": [],
+                    "verified_steps": [],
+                    "stale_steps": [],
+                    "last_failure": {
+                        "reason": "stored_task_step_schema_mismatch",
+                        "detail": "persisted step states do not match the validated task definition",
+                    },
+                    "persistence": {
+                        "durable": True,
+                        "revision": record["revision"],
+                        "archived": True,
+                    },
+                })
+                self._runs.pop(run.task_id, None)
+                continue
+            allowed_statuses = {
+                "pending", "executing", "verified", "stale",
+                "recovery_required", "blocked", "interrupted",
+            }
+            for step_id, stored_state in persisted_steps.items():
+                if not isinstance(stored_state, dict):
+                    raise TaskStoreError(f"stored step state for {step_id!r} is invalid")
+                status = stored_state.get("status", "pending")
+                attempts = stored_state.get("attempts", 0)
+                recovery_attempts = stored_state.get("recovery_attempts", 0)
+                if status not in allowed_statuses:
+                    raise TaskStoreError(f"stored step status for {step_id!r} is unsupported")
+                if (
+                    isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0
+                    or isinstance(recovery_attempts, bool)
+                    or not isinstance(recovery_attempts, int) or recovery_attempts < 0
+                ):
+                    raise TaskStoreError(f"stored attempt counters for {step_id!r} are invalid")
+                state = run.steps[step_id]
+                state.status = status
+                state.attempts = attempts
+                state.recovery_attempts = recovery_attempts
+                state.last_outcome = stored_state.get("last_outcome")
+                state.last_recovery = stored_state.get("last_recovery")
+            run.loop_guard = snapshot.get("loop_guard", {})
+            run.invariant_sources = snapshot.get("invariant_sources", run.invariant_sources)
+            run.active_invariants = set(snapshot.get("active_invariants", []))
+            run.violated_invariants = set(snapshot.get("violated_invariants", []))
+            run.last_failure = snapshot.get("last_failure")
+            run.status = str(snapshot.get("status", "ready"))
+
+            if run.status != "completed":
+                interrupted_steps = []
+                for step_id, state in run.steps.items():
+                    if state.status == "executing":
+                        state.status = "recovery_required"
+                        state.last_outcome = {
+                            "verified": False,
+                            "reason": "runtime_restarted_during_step",
+                            "recovery_required": True,
+                            "motion_resumed": False,
+                        }
+                        interrupted_steps.append(step_id)
+                    elif state.status == "verified":
+                        state.status = "stale"
+                        interrupted_steps.append(step_id)
+                run.status = "interrupted"
+                run.last_failure = {
+                    "reason": "process_restart_requires_revalidation",
+                    "interrupted_steps": sorted(interrupted_steps),
+                    "motion_resumed": False,
+                    "detail": "observe and revalidate affected steps before any later task step can execute",
+                }
+                self._persist_run(
+                    run,
+                    "runtime_restart_interrupted",
+                    {"interrupted_steps": sorted(interrupted_steps), "motion_resumed": False},
+                )
 
     @property
     def stop_generation(self) -> int:
@@ -552,7 +746,15 @@ class ManipulationTaskManager:
             if ManipulationTaskManager._invariant_predicate(invariant) not in facts
         )
 
-    def create_task(self, owner_id: str, graph_data: dict, plans_data: dict) -> dict:
+    def create_task(
+        self,
+        owner_id: str,
+        graph_data: dict,
+        plans_data: dict,
+        *,
+        _task_id: str | None = None,
+        _persist: bool = True,
+    ) -> dict:
         if not isinstance(owner_id, str) or not owner_id.strip():
             raise ManipulationTaskError("owner_id is required")
         if not isinstance(graph_data, dict):
@@ -651,7 +853,17 @@ class ManipulationTaskManager:
             raise
         except Exception as exc:
             raise ManipulationTaskError(f"invalid step plan: {exc}") from exc
-        task_id = f"task-{uuid.uuid4().hex}"
+        try:
+            definition = json.loads(json.dumps(
+                {"task_graph": graph_data, "step_plans": plans_data},
+                ensure_ascii=False,
+                allow_nan=False,
+            ))
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(f"task definition must be finite JSON: {exc}") from exc
+        task_id = _task_id or f"task-{uuid.uuid4().hex}"
+        if not isinstance(task_id, str) or not re.fullmatch(r"task-[0-9a-f]{32}", task_id):
+            raise ManipulationTaskError("task_id has an invalid persisted identity")
         run = TaskRun(
             task_id=task_id,
             owner_id=owner_id,
@@ -660,19 +872,32 @@ class ManipulationTaskManager:
             steps={sid: StepState() for sid in graph.topo_order()},
             created_at=time.time(),
             invariant_sources=invariant_sources,
+            definition=definition,
+            profile_digest=self._profile_digest,
         )
         with self._lock:
+            if _persist:
+                self._persist_run(run, "task_created", {"created_at": run.created_at})
             self._runs[task_id] = run
         return self._snapshot(run)
 
     def list_tasks(self, owner_id: str) -> list[dict]:
         with self._lock:
             runs = [run for run in self._runs.values() if run.owner_id == owner_id]
-            return [self._snapshot(run, include_graph=False) for run in sorted(
-                runs, key=lambda value: value.created_at, reverse=True)]
+            items = [self._snapshot(run, include_graph=False) for run in runs]
+            items.extend(
+                dict(item) for item in self._archived_tasks
+                if item.get("owner_id") == owner_id
+            )
+            return sorted(items, key=lambda value: value.get("created_at", 0), reverse=True)
 
     def get_task(self, owner_id: str, task_id: str) -> dict:
         return self._snapshot(self._get(owner_id, task_id))
+
+    def get_task_history(self, owner_id: str, task_id: str) -> list[dict]:
+        if self.task_store is None:
+            return []
+        return self.task_store.list_events(task_id, owner_id=owner_id)
 
     def _get(self, owner_id: str, task_id: str) -> TaskRun:
         with self._lock:
@@ -715,6 +940,11 @@ class ManipulationTaskManager:
             "active_invariants": sorted(run.active_invariants),
             "violated_invariants": sorted(run.violated_invariants),
             "invariants": list(run.graph.invariants),
+            "persistence": {
+                "durable": self.task_store is not None,
+                "revision": run.revision,
+                "recovery_required_after_restart": run.status == "interrupted",
+            },
         }
         if include_graph:
             body["task_graph"] = run.graph.to_dict()
@@ -1116,6 +1346,11 @@ class ManipulationTaskManager:
                             "invariant_violations": invariant_violations,
                             "stale_steps": sorted(stale_descendants),
                         }
+                        self._persist_run(run, "preflight_invariant_violated", {
+                            "step_id": step_id,
+                            "invariant_violations": invariant_violations,
+                            "stale_steps": sorted(stale_descendants),
+                        })
                         return self._snapshot(run)
                     self._check_preconditions(run.graph.subgoal(step_id), pre)
                     if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
@@ -1128,6 +1363,9 @@ class ManipulationTaskManager:
                             "recovery_required": False,
                         }
                         run.status = "blocked"
+                        self._persist_run(run, "step_blocked_before_motion", {
+                            "step_id": step_id, "reason": "operator_stop_before_motion"
+                        })
                         return self._snapshot(run)
                     if motion_guard is not None:
                         motion_guard()
@@ -1141,6 +1379,30 @@ class ManipulationTaskManager:
                     if recovery_action is not None:
                         step_state.recovery_attempts += 1
                     run.status = "running"
+                    # Commit the in-flight marker before the runtime is armed.
+                    # After a crash it is reconciled as recovery_required.
+                    try:
+                        self._persist_run(run, "step_execution_started", {
+                            "step_id": step_id,
+                            "skill": skill_label,
+                            "recovery_action": recovery_action,
+                            "approval_record_id": approval_record_id,
+                            "motion_resumed": False,
+                        })
+                    except TaskStoreError as store_exc:
+                        step_state.status = "blocked"
+                        step_state.last_outcome = {
+                            "verified": False,
+                            "reason": "task_state_persistence_failed_before_motion",
+                            "detail": str(store_exc),
+                            "motion_started": False,
+                            "recovery_required": False,
+                        }
+                        run.status = "blocked"
+                        run.last_failure = {"step_id": step_id, **step_state.last_outcome}
+                        raise ManipulationTaskError(
+                            "task state could not be persisted; motion was not started"
+                        ) from store_exc
 
                     self.runtime.arm(owner_id, explicit_confirmation=True)
                     result = self.runtime.execute_joint_trajectory(
@@ -1232,6 +1494,12 @@ class ManipulationTaskManager:
                 step_state.last_outcome = failure
                 run.status = "blocked"
                 run.last_failure = {"step_id": step_id, **failure}
+                try:
+                    self._persist_run(run, "step_execution_blocked", {
+                        "step_id": step_id, "reason": failure["reason"]
+                    })
+                except TaskStoreError as store_exc:
+                    failure["task_persistence_error"] = str(store_exc)
                 return self._snapshot(run)
 
             post = None
@@ -1321,6 +1589,12 @@ class ManipulationTaskManager:
                     }
                     run.status = "blocked"
                     run.last_failure = {"step_id": step_id, **step_state.last_outcome}
+                    try:
+                        self._persist_run(run, "verification_ledger_persistence_failed", {
+                            "step_id": step_id, "execution_id": result.execution_id
+                        })
+                    except TaskStoreError as store_exc:
+                        step_state.last_outcome["task_persistence_error"] = str(store_exc)
                     return self._snapshot(run)
                 step_state.status = "verified"
                 step_state.last_outcome = {
@@ -1347,6 +1621,21 @@ class ManipulationTaskManager:
                 )
                 run.last_failure = None
                 step_state.last_recovery = None
+                try:
+                    self._persist_run(run, "step_effect_verified", {
+                        "step_id": step_id,
+                        "execution_id": result.execution_id,
+                        "observation_record_id": post.observation_record_id,
+                    })
+                except TaskStoreError as store_exc:
+                    step_state.status = "blocked"
+                    run.status = "blocked"
+                    run.last_failure = {
+                        "step_id": step_id,
+                        "reason": "task_state_persistence_failed_after_verification",
+                        "detail": str(store_exc),
+                    }
+                    raise
                 return self._snapshot(run)
 
             evidence = self._evidence(pre, post, verification, plan.expected_effect.object_id)
@@ -1398,6 +1687,12 @@ class ManipulationTaskManager:
                 }
                 run.status = "blocked"
                 run.last_failure = {"step_id": step_id, **step_state.last_outcome}
+                try:
+                    self._persist_run(run, "diagnosis_ledger_persistence_failed", {
+                        "step_id": step_id, "execution_id": result.execution_id
+                    })
+                except TaskStoreError as store_exc:
+                    step_state.last_outcome["task_persistence_error"] = str(store_exc)
                 return self._snapshot(run)
             step_state.status = "recovery_required"
             step_state.last_outcome = {
@@ -1426,6 +1721,12 @@ class ManipulationTaskManager:
             if recovery_action is not None:
                 record_recovery_failure(
                     run.loop_guard, step_id, diagnosis.argmax, recovery_action)
+            self._persist_run(run, "step_recovery_required", {
+                "step_id": step_id,
+                "execution_id": result.execution_id,
+                "stale_steps": stale_steps,
+                "invariant_violations": invariant_violations,
+            })
             return self._snapshot(run)
 
     def revalidate_step(self, owner_id: str, task_id: str, step_id: str) -> dict:
@@ -1437,8 +1738,8 @@ class ManipulationTaskManager:
             state = run.steps.get(step_id)
             if state is None:
                 raise ManipulationTaskError("unknown task step")
-            if state.status not in {"stale", "recovery_required"}:
-                raise ManipulationTaskError("only stale or failed steps can be revalidated")
+            if state.status not in {"stale", "recovery_required", "interrupted"}:
+                raise ManipulationTaskError("only stale, interrupted or failed steps can be revalidated")
             predecessors = [
                 parent for parent in run.graph.g.predecessors(step_id)
                 if run.steps[parent].status != "verified"
@@ -1504,9 +1805,24 @@ class ManipulationTaskManager:
             run.status = (
                 "completed" if all(s.status == "verified" for s in run.steps.values())
                 else "recovery_required" if any(
-                    s.status in {"stale", "recovery_required"}
+                    s.status in {"stale", "recovery_required", "interrupted"}
                     for s in run.steps.values())
                 else "ready"
             )
+            try:
+                self._persist_run(run, "step_revalidated", {
+                    "step_id": step_id,
+                    "verified": bool(verification_dict["verified"]),
+                    "observation_record_id": observation.observation_record_id,
+                })
+            except TaskStoreError as store_exc:
+                state.status = "stale"
+                run.status = "interrupted"
+                run.last_failure = {
+                    "reason": "task_state_persistence_failed_after_revalidation",
+                    "detail": str(store_exc),
+                    "step_id": step_id,
+                }
+                raise
             return self._snapshot(run)
 
