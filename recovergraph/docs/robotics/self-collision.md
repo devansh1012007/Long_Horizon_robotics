@@ -1,7 +1,7 @@
 # URDF Collision Geometry and Self-Collision Review
 
 **Milestone:** M11 — link-level self-collision  
-**Status:** Software implementation in progress  
+**Status:** Software implementation merged in PR #22; physical validation remains pending  
 **Scope:** RecoverGraph's articulated runtime and Robot Studio safety review
 
 ## What is evaluated
