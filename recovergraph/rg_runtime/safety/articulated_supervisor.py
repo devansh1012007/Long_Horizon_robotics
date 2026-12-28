@@ -74,13 +74,15 @@ class ArticulatedSafetySupervisor:
                  perception_max_age_s: float = 0.5,
                  clearance_margin_m: float = 0.05,
                  table_z: float = 0.0,
-                 max_condition_number: float = 50.0):
+                 max_condition_number: float = 50.0,
+                 require_collision_geometry: bool = True):
         self.profile = profile
         self.kinematics = kinematics or self._try_load_model(profile)
         self.perception_max_age_s = perception_max_age_s
         self.clearance_margin_m = clearance_margin_m
         self.table_z = table_z
         self.max_condition_number = max_condition_number
+        self.require_collision_geometry = require_collision_geometry
 
     @staticmethod
     def _try_load_model(profile: RobotProfile) -> Kinematics | None:
@@ -217,11 +219,20 @@ class ArticulatedSafetySupervisor:
                 margin_m=self.clearance_margin_m,
             )
             if not model.geometry_configured:
-                violations.append({
-                    "check": "self_collision",
-                    "detail": "not_evaluated: URDF has no link collision "
-                              "geometry (§8.2)",
-                })
+                if self.require_collision_geometry:
+                    violations.append({
+                        "check": "self_collision_geometry_unavailable",
+                        "detail": (
+                            "URDF has no link collision geometry; motion is "
+                            "blocked because self-collision cannot be evaluated"
+                        ),
+                    })
+                else:
+                    violations.append({
+                        "check": "self_collision",
+                        "detail": "not_evaluated: URDF has no link collision "
+                                  "geometry (§8.2)",
+                    })
             elif not model.model_complete:
                 violations.append({
                     "check": "self_collision_geometry_incomplete",
