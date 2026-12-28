@@ -495,7 +495,8 @@ class ManipulationTaskManager:
         """
         tracks = [
             track for track in observation.tracks
-            if bool(getattr(track, "visible", True))
+            if int(getattr(track, "misses", 0)) == 0
+            and not bool(getattr(track, "occluded_by_robot", False))
             and math.isfinite(float(getattr(track, "confidence", 0.0)))
             and float(getattr(track, "confidence", 0.0)) >= self.verification_confidence
         ]
@@ -881,6 +882,8 @@ class ManipulationTaskManager:
                         if (
                             lift_track is None
                             or lift_observation.observation_record_id is None
+                            or int(getattr(lift_track, "misses", 0)) != 0
+                            or bool(getattr(lift_track, "occluded_by_robot", False))
                             or getattr(lift_track, "class_name", None) != plan.expected_effect.class_name
                             or not math.isfinite(float(lift_track.confidence))
                             or float(lift_track.confidence) < self.verification_confidence
