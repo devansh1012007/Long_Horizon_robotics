@@ -27,6 +27,9 @@ class RclpyRos2Transport:
         self._joint_state_event = threading.Event()
         self._action_clients = {}
         self._active_goals = {}
+        # Generation counters close the stop race while send_goal_async is
+        # waiting for controller acceptance and no goal handle exists yet.
+        self._cancel_generations: dict[str, int] = {}
         self._lock = threading.RLock()
         self._on_joint_state = None
         self._on_estop = None
@@ -131,6 +134,8 @@ class RclpyRos2Transport:
             return False, f"no action client configured for {action_name}"
         if not points:
             return False, "trajectory must contain at least one point"
+        with self._lock:
+            cancel_generation = self._cancel_generations.get(action_name, 0)
         try:
             from action_msgs.msg import GoalStatus
             from builtin_interfaces.msg import Duration
@@ -153,7 +158,21 @@ class RclpyRos2Transport:
             if not goal_handle.accepted:
                 return False, "FollowJointTrajectory goal was rejected"
             with self._lock:
-                self._active_goals[action_name] = goal_handle
+                cancelled_before_acceptance = (
+                    self._cancel_generations.get(action_name, 0)
+                    != cancel_generation
+                )
+                if not cancelled_before_acceptance:
+                    self._active_goals[action_name] = goal_handle
+            if cancelled_before_acceptance:
+                # stop() may arrive while send_goal_async is still pending.
+                # There is no goal handle to cancel then; once the controller
+                # accepts the goal, cancel it before waiting for execution.
+                self._wait_future(
+                    goal_handle.cancel_goal_async(),
+                    min(timeout_s, 2.0),
+                )
+                return False, "trajectory was stopped while awaiting goal acceptance"
             try:
                 result_response = self._wait_future(
                     goal_handle.get_result_async(), timeout_s)
@@ -181,6 +200,11 @@ class RclpyRos2Transport:
 
     def cancel(self, action_name: str, timeout_s: float = 2.0) -> None:
         with self._lock:
+            # Mark cancellation even when the goal handle has not arrived yet.
+            # send_trajectory compares this generation after goal acceptance.
+            self._cancel_generations[action_name] = (
+                self._cancel_generations.get(action_name, 0) + 1
+            )
             goal = self._active_goals.get(action_name)
         if goal is None:
             return
@@ -220,6 +244,7 @@ class RclpyRos2Transport:
         self._spin_thread = None
         self._action_clients.clear()
         self._active_goals.clear()
+        self._cancel_generations.clear()
         self._joint_state_event.clear()
         if self._owns_context and self._rclpy is not None:
             try:
