@@ -331,6 +331,19 @@ class RobotStudioRegistry:
             raise KeyError(f"robot {robot_id!r} is not available to this operator")
         return handle
 
+    def is_authorized_user(self, user_id: str) -> bool:
+        """Return whether an operator is allow-listed for any registered robot.
+
+        This deliberately reveals no robot IDs or per-robot membership.
+        """
+        if not isinstance(user_id, str) or not user_id:
+            return False
+        with self._lock:
+            return any(
+                user_id in handle.authorized_user_ids
+                for handle in self._handles.values()
+            )
+
     def list(self, user_id: str) -> list[dict]:
         with self._lock:
             handles = [
