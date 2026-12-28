@@ -213,7 +213,10 @@ class LocalRobotRuntime:
         if telemetry is None:
             raise RuntimeInterlockError("no device telemetry has been received")
         age = telemetry.age(time.time())
-        if not math.isfinite(age) or age > self.telemetry_stale_after_s:
+        if not math.isfinite(age) or age < 0:
+            raise RuntimeInterlockError(
+                f"device telemetry timestamp is invalid or from the future ({age:.3f}s)")
+        if age > self.telemetry_stale_after_s:
             raise RuntimeInterlockError(
                 f"device telemetry is stale ({age:.3f}s old)")
 
