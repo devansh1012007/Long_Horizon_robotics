@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from rg_motion.validation import validate_trajectory
 from rg_robot.kinematics.collision import (
+    inspect_scene_clearance,
     inspect_self_collision,
     sampled_trajectory_waypoints,
 )
@@ -173,26 +174,89 @@ class ArticulatedSafetySupervisor:
                 verdict.violations = violations
                 return verdict
 
-        # Clearance checks need link geometry; FK gives link positions.
+        # Scene clearance uses each link's URDF collision volume, not
+        # only its joint-frame origin. The held object is attached to the tool
+        # and is excluded from the external-obstacle list (§6.8).
         if self.kinematics is not None and scene is not None:
-            for t, q in trajectory_samples:
-                links = self.kinematics.link_positions(q)
-                for name, obj_pos, obj_radius in scene.objects:
-                    if name == scene.held:
-                        continue            # attached to the EE (§6.8)
-                    obj = np.asarray(obj_pos, float)
-                    for joint_name, pos in links.items():
-                        d = float(np.linalg.norm(pos - obj))
-                        if d < obj_radius + self.clearance_margin_m:
-                            violations.append({
-                                "check": "object_clearance",
-                                "detail": f"link {joint_name} within "
-                                          f"{d:.3f} m of {name} at t={t:.2f}",
-                                "joint": joint_name, "sample_t": float(t)})
-                            break
-                    else:
-                        continue
-                    break
+            try:
+                scene_items = list(scene.objects)
+                if any(
+                    not isinstance(item, (tuple, list)) or len(item) != 3
+                    for item in scene_items
+                ):
+                    raise ValueError(
+                        "scene objects must be (name, position, radius) tuples"
+                    )
+                if scene.held is not None and (
+                    not isinstance(scene.held, str) or not scene.held.strip()
+                ):
+                    raise ValueError(
+                        "held object name must be a non-empty string or None"
+                    )
+                obstacles = [
+                    item for item in scene_items
+                    if scene.held is None or item[0] != scene.held
+                ]
+            except (TypeError, ValueError) as exc:
+                violations.append({
+                    "check": "invalid_scene_collision_geometry",
+                    "detail": str(exc),
+                })
+                obstacles = []
+            if obstacles:
+                for sample_time, positions in trajectory_samples:
+                    try:
+                        result = inspect_scene_clearance(
+                            self.kinematics,
+                            positions,
+                            obstacles,
+                            margin_m=self.clearance_margin_m,
+                        )
+                    except ValueError as exc:
+                        violations.append({
+                            "check": "invalid_scene_collision_geometry",
+                            "detail": str(exc),
+                            "sample_t": float(sample_time),
+                        })
+                        break
+                    if not result.geometry_configured:
+                        violations.append({
+                            "check": "scene_collision_geometry_unavailable",
+                            "detail": (
+                                "URDF has no link collision geometry; "
+                                "scene clearance cannot be evaluated"
+                            ),
+                            "sample_t": float(sample_time),
+                        })
+                        break
+                    if not result.model_complete:
+                        violations.append({
+                            "check": "scene_collision_geometry_incomplete",
+                            "detail": (
+                                f"missing links={list(result.missing_links)}; "
+                                f"unsupported geometries="
+                                f"{list(result.unsupported_geometries)}"
+                            ),
+                            "sample_t": float(sample_time),
+                        })
+                        break
+                    if result.collisions:
+                        pair = result.collisions[0]
+                        violations.append({
+                            "check": "object_clearance",
+                            "detail": (
+                                f"link {pair.link_name} ({pair.geometry_name}) "
+                                f"within {pair.separation_m:.3f} m of "
+                                f"{pair.object_name}; "
+                                f"required separation is "
+                                f"{pair.required_separation_m:.3f} m at "
+                                f"t={sample_time:.2f}"
+                            ),
+                            "link": pair.link_name,
+                            "object": pair.object_name,
+                            "sample_t": float(sample_time),
+                        })
+                        break
 
         # Table clearance: every link must stay above the table plane.
         if self.kinematics is not None:

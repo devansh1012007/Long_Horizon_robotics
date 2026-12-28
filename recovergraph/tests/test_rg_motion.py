@@ -11,6 +11,7 @@ from rg_motion.skills import DEFAULT_LIBRARY, SkillLibrary
 from rg_motion.validation import validate_trajectory
 from rg_robot.interfaces.robot_adapter import RobotCapabilities
 from rg_robot.kinematics.collision import (
+    inspect_scene_clearance,
     inspect_self_collision,
     sampled_trajectory_waypoints,
 )
@@ -234,6 +235,57 @@ class TestKinematics:
         assert chain.link_collisions["link2"][0].bounding_radius == pytest.approx(
             math.hypot(0.05, 0.1)
         )
+
+    def test_scene_clearance_uses_link_volume_not_joint_origin(self):
+        source = COLLISION_URDF.replace(
+            '<collision name="base-sphere"><geometry>',
+            '<collision name="base-sphere"><origin xyz="10 0 0"/><geometry>',
+            1,
+        )
+        source = source.replace(
+            '<parent link="base"/><child link="link1"/>',
+            '<parent link="base"/><child link="link1"/>'
+            '<origin xyz="0.3 0 0"/>',
+            1,
+        )
+        source = source.replace(
+            '<collision name="link1-box"><origin xyz="0 0 0.01"/>',
+            '<collision name="link1-box"><origin xyz="-0.3 0 0"/>',
+            1,
+        )
+        kinematics = Kinematics(
+            build_chain(parse_urdf(source), "base", "tool")
+        )
+        result = inspect_scene_clearance(
+            kinematics,
+            [0.0, 0.0],
+            [("crate", (0.0, 0.0, 0.0), 0.01)],
+            margin_m=0.0,
+        )
+        assert result.model_complete
+        assert result.collisions
+        pair = result.collisions[0]
+        assert pair.link_name == "link1"
+        assert pair.geometry_name == "link1-box"
+        assert pair.object_name == "crate"
+        assert pair.separation_m == pytest.approx(0.0)
+
+    def test_scene_clearance_rejects_invalid_obstacle_geometry(self):
+        kinematics = Kinematics(
+            build_chain(parse_urdf(COLLISION_URDF), "base", "tool")
+        )
+        with pytest.raises(ValueError, match="three finite values"):
+            inspect_scene_clearance(
+                kinematics,
+                [0.0, 0.0],
+                [("crate", (0.0, float("nan"), 0.0), 0.01)],
+            )
+        with pytest.raises(ValueError, match="non-negative"):
+            inspect_scene_clearance(
+                kinematics,
+                [0.0, 0.0],
+                [("crate", (0.0, 0.0, 0.0), -0.01)],
+            )
 
     def test_non_adjacent_self_collision_is_reported(self):
         source = COLLISION_URDF.replace('radius="0.05"', 'radius="0.2"')

@@ -378,3 +378,25 @@ Merged commit: `efd5ec39d8da59ab3c672244025d39b89313c95f` (2026-12-28).
 - Mesh geometry is parsed but not evaluated; any mesh-containing chain is blocked instead of silently treated as clear.
 - Direct parent/child link pairs are excluded. Accurate URDF collision geometry and correct tool/payload modelling remain operator responsibilities.
 - This software check does not replace rated guarding, controller safety functions or an emergency stop.
+
+
+
+## Milestone 12 — link-volume scene collision checks
+
+Active on `phase/m12-link-scene-clearance`, based on merged M11 commit
+`efd5ec39d8da59ab3c672244025d39b89313c95f`.
+
+- [x] Replace joint-frame-point obstacle checks with collision-volume checks for every URDF link in the selected chain.
+- [x] Reuse the M11 collision-frame transforms and conservative enclosing-sphere representation for sphere, cylinder and box geometry.
+- [x] Check every sampled trajectory configuration against spherical scene obstacles, using the configured clearance margin.
+- [x] Preserve the held-object exclusion in the current scene model.
+- [x] Fail closed for missing/incomplete/unsupported link geometry and malformed obstacle records.
+- [x] Add utility and supervisor integration tests for off-joint link-volume collisions, held-object exclusion, malformed obstacle records and unsupported geometry.
+- [ ] Run full M12 Python/RecoverGraph, dashboard, ESP32 firmware and container CI on push and PR heads.
+- [ ] Validate scene obstacle sizing, tool/payload models and clearance decisions on an actual arm.
+
+### M12 boundary
+
+- Robot links and scene obstacles are represented by conservative spheres; false rejections are possible.
+- Meshes, oriented scene primitives, point-cloud collision checking and attached-object geometry are not included.
+- This is sampled software collision checking, not a safety-rated protective function or physical certification.
