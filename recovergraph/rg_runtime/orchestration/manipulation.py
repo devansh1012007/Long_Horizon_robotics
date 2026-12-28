@@ -1218,12 +1218,11 @@ class ManipulationTaskManager:
                 run.violated_invariants.update(invariant_violations)
                 verified = False
                 verification_dict["verified"] = False
-            elif verified:
-                run.violated_invariants.difference_update(candidate_active_invariants)
                 verification_dict["reason"] = "task_invariant_violation"
                 verification_dict["invariant_violations"] = invariant_violations
             elif verified:
                 run.active_invariants = candidate_active_invariants
+                run.violated_invariants.difference_update(candidate_active_invariants)
             verification_dict["approach_execution_id"] = result.execution_id
             verification_dict["gripper_execution_id"] = (
                 gripper_result.get("execution_id") if gripper_result else None
