@@ -7,7 +7,10 @@ from rg_core import BeliefState, GripperState, RobotTelemetry
 from rg_motion.planner import MotionPlanner
 from rg_robot.interfaces.robot_adapter import RobotState, TelemetrySample
 from rg_robot.kinematics.kinematics import Kinematics
-from rg_robot.kinematics.collision import inspect_self_collision
+from rg_robot.kinematics.collision import (
+    inspect_scene_clearance,
+    inspect_self_collision,
+)
 from rg_robot.kinematics.urdf import build_chain, parse_urdf
 from rg_robot.profiles.robot_profile import RobotProfile
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
@@ -393,6 +396,50 @@ class TestArticulatedSafetySupervisor:
         )
         assert violation["link"] == "link1"
         assert violation["object"] == "crate"
+
+    def test_scene_collision_between_clear_trajectory_endpoints_is_detected(self):
+        profile = sweep_collision_profile()
+        kinematics = scene_collision_kinematics()
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 1.0],
+            [[-np.pi / 2.0, 0.0], [np.pi / 2.0, 0.0]],
+        )
+        obstacle = [("crate", (0.0, 0.0, 0.0), 0.01)]
+        start = inspect_scene_clearance(
+            kinematics, trajectory.positions[0], obstacle, margin_m=0.0
+        )
+        middle = inspect_scene_clearance(
+            kinematics, trajectory.sample(0.5), obstacle, margin_m=0.0
+        )
+        end = inspect_scene_clearance(
+            kinematics, trajectory.positions[-1], obstacle, margin_m=0.0
+        )
+        assert start.model_complete and not start.collisions
+        assert middle.model_complete and middle.collisions
+        assert end.model_complete and not end.collisions
+
+        supervisor = ArticulatedSafetySupervisor(
+            profile,
+            kinematics=kinematics,
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        scene = SceneSnapshot(
+            objects=obstacle,
+            last_observation=10.0,
+            calibration_version=profile.calibration_version,
+        )
+        verdict = supervisor.review_trajectory(
+            trajectory, scene=scene, now=10.0
+        )
+        assert not verdict.accepted
+        assert verdict.reason == "object_clearance"
+        collision = next(
+            item for item in verdict.violations
+            if item["check"] == "object_clearance"
+        )
+        assert 0.40 < collision["sample_t"] < 0.5
 
     def test_held_scene_object_is_not_treated_as_external_obstacle(self):
         profile = sweep_collision_profile()
