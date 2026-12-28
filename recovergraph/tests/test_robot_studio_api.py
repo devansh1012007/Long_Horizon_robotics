@@ -1133,6 +1133,15 @@ class TestVerifiedManipulationTasks:
         assert "on(red_cube,support)" in facts
         assert "gripper_empty" not in facts
 
+        duplicate_object = FakeVerifiedTrack(0.05, track_id="red-duplicate")
+        duplicate_object.class_name = "red_cube"
+        observation.tracks.append(duplicate_object)
+        ambiguous_facts = handle.manipulation_manager._invariant_facts(
+            observation, "closed")
+        assert "holding(red_cube)" not in ambiguous_facts
+        assert "in(red_cube,bin)" not in ambiguous_facts
+        observation.tracks.remove(duplicate_object)
+
         support.misses = 1
         current_facts = handle.manipulation_manager._invariant_facts(
             observation, "open")
