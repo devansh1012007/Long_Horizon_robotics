@@ -14,6 +14,7 @@ from rg_robot import (
 from rg_robot.adapters.esp32 import (
     Esp32RobotAdapter,
     PipeTransport,
+    SerialTransport,
     SimulatedEsp32Device,
 )
 from rg_robot.adapters.esp32 import protocol as P
@@ -251,6 +252,26 @@ class TestEsp32Protocol:
 # Simulated device + host adapter end-to-end (§17.2 fake hardware adapter)
 # --------------------------------------------------------------------------- #
 class TestEsp32AdapterEndToEnd:
+    def test_simulation_label_requires_in_memory_transport(self):
+        with pytest.raises(ValueError, match="in-memory PipeTransport"):
+            Esp32RobotAdapter(
+                SerialTransport("/dev/ttyUSB0"),
+                environment="esp32_protocol_simulation",
+            )
+
+    def test_esp32_environment_label_is_read_only(self):
+        host_end, device_end = PipeTransport.pair()
+        adapter = Esp32RobotAdapter(
+            host_end,
+            environment="esp32_protocol_simulation",
+        )
+
+        assert adapter.environment == "esp32_protocol_simulation"
+        with pytest.raises(AttributeError):
+            adapter.environment = "hardware"
+        assert adapter.environment == "esp32_protocol_simulation"
+        device_end.close()
+
     def _make(self):
         profile = load_profile()
         host_end, device_end = PipeTransport.pair()
@@ -333,6 +354,33 @@ class TestEsp32AdapterEndToEnd:
             adapter.disconnect()
             device.stop()
 
+    def test_joint_move_rejects_boolean_duration_before_wire_command(self):
+        profile, device, adapter = self._make()
+        try:
+            targets = {joint: 0.0 for joint in profile.joint_order}
+            with pytest.raises(CommandRejectedError, match="real numeric value"):
+                adapter.move_to_joint_positions(targets, True)
+            assert device.positions == pytest.approx([0.0] * len(profile.joint_order))
+            assert device.command_log == []
+        finally:
+            adapter.disconnect()
+            device.stop()
+
+    def test_gripper_rejects_coercible_widths_and_unsupported_force(self):
+        _, device, adapter = self._make()
+        initial_gripper_width = device.gripper_width
+        try:
+            with pytest.raises(CommandRejectedError, match="numeric value"):
+                adapter.command_gripper(GripperCommand(width=False))
+            with pytest.raises(CommandRejectedError, match="boolean open value"):
+                adapter.command_gripper(GripperCommand(open="false"))
+            with pytest.raises(UnsupportedCapabilityError, match="force control"):
+                adapter.command_gripper(GripperCommand(open=False, force=0.2))
+            assert device.gripper_width == initial_gripper_width
+        finally:
+            adapter.disconnect()
+            device.stop()
+
     def test_stop_and_disconnect(self):
         _, device, adapter = self._make()
         adapter.stop(StopMode.HOLD)
@@ -367,4 +415,8 @@ def test_positions_match_profile_guard():
         positions_match_profile({"a": 1.0}, ["a", "b"])
     with pytest.raises(ValueError):
         positions_match_profile({"a": float("inf"), "b": 0.0}, ["a", "b"])
+    with pytest.raises(ValueError, match="real numeric value"):
+        positions_match_profile({"a": True, "b": 0.0}, ["a", "b"])
+    with pytest.raises(ValueError, match="real numeric value"):
+        positions_match_profile({"a": "0.1", "b": 0.0}, ["a", "b"])
     positions_match_profile({"a": 0.1, "b": -0.2}, ["a", "b"])   # no raise

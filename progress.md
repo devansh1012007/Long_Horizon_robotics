@@ -155,9 +155,77 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI p
 - Stop is out-of-band and can interrupt between bounded trajectory segments. A stop during an active segment leaves the runtime paused/blocked; it does not automatically resume.
 - No physical manipulation or teleoperation test is claimed.
 
+## Milestone 6 — generalized robot compatibility
+
+Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 development branch, not yet an integrated release branch.
+
+- [x] Added a ROS 2 `ros2_control` adapter with a lazily loaded `rclpy` transport, profile-bound joint/action names, measured joint-state validation, gripper routing and e-stop monitoring.
+- [x] Added a vendor SDK adapter contract and normalization layer. Proprietary vendor drivers must implement the narrow driver interface; no specific vendor SDK or physical arm is claimed tested.
+- [x] Added a compatibility report that checks profile validity, the trusted loaded URDF chain, joint order and limits, adapter identity/capabilities, measured feedback, gripper support and physical e-stop availability.
+- [x] Bound compatibility-report environments to adapter type: `ros2` and `vendor_sdk` remain hardware-only, `kinematic_sim` remains simulation-only, and the ESP32 adapter may explicitly use `esp32_protocol_simulation`; unknown or downgraded environment labels now block readiness.
+- [x] Restricted the ESP32 `esp32_protocol_simulation` label to the exact in-memory `PipeTransport`; serial and TCP transports are rejected if a caller tries to label them as simulation. Added a serial-constructor regression test.
+- [x] Made adapter environment provenance immutable across ESP32, ROS 2, vendor SDK and kinematic simulation adapters; a caller cannot relabel a connected physical adapter as simulation after construction. Added assignment-rejection tests.
+- [x] Added tests proving physical ESP32/ROS 2 profiles cannot be relabelled as simulation to bypass measured-feedback/e-stop requirements.
+- [x] Hardened the compatibility report to return explicit blockers for malformed adapter identifiers rather than raising during environment-policy lookup; added coverage for an unhashable adapter field.
+- [x] Added JSON/YAML profile round-trip, import validation and read-only export in Robot Studio. Imported content is dry-run validation only; it does not replace the active runtime profile or commission hardware.
+- [x] Added calibrated SI-to-driver mappers for PWM servos, smart-servo encoder ticks and step/direction outputs, plus an example six-axis ROS 2 profile/URDF and profile-specific benchmark trajectories.
+- [x] Extended PWM servo calibration with a per-channel direction flag so mirrored/reversed servo installations are representable without changing joint-space conventions; default direction remains forward and reverse endpoint/midpoint behaviour is tested.
+- [x] Fixed per-channel calibration routing: actuator mappers are now selected by actuator type and channel, so different joints can use independent endpoint/tick/step calibrations. A type-wide mapper remains available as a compatibility fallback.
+- [x] Added regression tests for multi-channel PWM calibration, missing and duplicate channel mappings, invalid channel identifiers and strict integer encoder/stepper settings.
+- [x] Hardened the ROS 2 adapter boundary to reject mismatched trajectory timestamp/sample arrays and negative `time_from_start` values rather than truncating or forwarding malformed durations.
+- [x] Added regression tests proving malformed ROS 2 trajectories are rejected before the transport receives any action.
+- [x] Closed a ROS 2 stop race: stop requests are generation-tracked while a FollowJointTrajectory goal is awaiting controller acceptance; a late-accepted goal is cancelled before the transport waits for its execution result.
+- [x] Strengthened ROS 2 stop confirmation: both active-goal cancellation and the pending-acceptance race now require a non-empty `goals_canceling` response from the controller; an empty/rejected cancel response surfaces as a transport fault instead of being reported as a successful stop.
+- [x] Added a test for a completed cancel-service response that does not confirm cancellation.
+- [x] Added a threaded transport regression test that issues stop while goal acceptance is pending and verifies the goal is cancelled and never reported successful.
+- [x] Made a configured ROS 2 e-stop monitor fail closed when its sample is missing, stale or future-dated: the adapter reports a device fault while preserving the separate asserted-e-stop signal.
+- [x] Added tests for stale and future e-stop samples, and for distinguishing a fresh asserted e-stop from monitor loss.
+- [x] Fixed telemetry age semantics so future timestamps remain negative instead of being clamped to zero; local robot execution and the shared telemetry buffer now reject future-dated samples as invalid/stale.
+- [x] Added tests for future-dated vendor telemetry and telemetry-buffer timestamps, ensuring clock skew cannot masquerade as fresh feedback.
+- [x] Fixed three M6 CI regressions: removed an unbound invariant variable from the older task manager, corrected a ROS 2 test to assert canonical profile-order output for differently ordered dictionaries, and changed the non-finite profile API test to send raw JSON so server validation is exercised.
+- [x] Hardened the vendor adapter's gripper telemetry boundary: command capability may exist without feedback (reported as `None`, never fabricated); any supplied GripperReading is type-checked, widths must be finite and within profile limits, and measured force must be finite and non-negative.
+- [x] Added vendor adapter tests for command-only gripper capability with missing feedback, NaN/out-of-range commanded or measured width, and invalid force readings.
+- [x] Extended per-channel calibration regression coverage to smart-servo encoder ticks and step/direction pulse counts/frequencies, with different calibration values on adjacent channels.
+- [x] Made RobotCapabilities manifests strict at construction/deserialization: capability flags must be real booleans, actuator_count must be a non-negative integer, and identity/version fields must be non-empty strings. This prevents values such as JSON `"false"` from being coerced into a truthy safety capability.
+- [x] Froze RobotCapabilities after validation so callers cannot mutate an established adapter manifest (for example, flipping emergency_stop_input or joint_feedback after handshake); added an immutability regression test.
+- [x] Added tests for string/integer/null capability flags, invalid actuator counts, direct constructor validation and valid false-valued round trips.
+- [x] Closed a Robot Studio authorization gap: profile validation now requires both the gateway token and an operator ID allow-listed for at least one registered robot; the registry exposes only a boolean authorization check, not robot membership details.
+- [x] Existing authorization regression test verifies an unknown operator receives 401 from the global profile-validation endpoint.
+- [x] Moved vendor driver connection into the guarded lifecycle block so a partially successful vendor connect is stopped/disconnected on handshake failure; added a test that simulates this partial-open failure.
+- [x] Hardened low-level actuator input parsing to reject booleans and strings as PWM calibration or joint position/velocity numbers; added tests for these coercion cases.
+- [x] Hardened the shared `positions_match_profile` guard and physical-adapter duration parameters so boolean/string values cannot be converted into joint targets or one-second commands; added common, ESP32 and ROS 2 regression tests.
+- [x] Hardened `JointTrajectory` construction before NumPy conversion: joint names must be unique/non-empty; times, positions and optional velocities must be finite real numeric arrays (not booleans/strings); velocity shape must match positions; timestamps must be non-negative and strictly increasing. Added malformed-array regression tests.
+- [x] Hardened the verified-manipulation task-plan parser before NumPy conversion, including trajectory times/positions, expected-effect vectors and scalar tolerances/lift heights; API-level tests confirm malformed booleans/strings are rejected with 422 before any robot or gripper command.
+- [x] Hardened vendor telemetry type checks for measured/commanded/velocity values, joint/device fault flags and timestamps; vendor durations now require real numeric values and finite timestamped state.
+- [x] Promoted asserted vendor per-joint fault flags into the top-level `RobotState.fault_active` and populated a fault reason when the vendor controller omits one; added coverage proving the runtime-facing robot fault is not lost during joint reordering.
+- [x] Routed vendor `TelemetrySample.state` through the same strict profile-aware validator as `get_robot_state()`; sequence/extras are type-checked, and measured/commanded/velocity values are bounded by actuator position/velocity limits before the sample can reach runtime freshness checks. Added streaming-sample and bounds tests.
+- [x] Added ROS 2 gripper-joint feedback range enforcement: a measured gripper width outside the registered profile bounds sets a device fault, and only a subsequent valid gripper sample clears the adapter fault. Added an out-of-range/recovery regression test.
+- [x] ROS 2 now advertises gripper capability only while the configured gripper joint is present in the live joint-state stream; missing feedback disables gripper commands instead of letting a later pick/place fail after approach motion.
+- [x] Added a regression test for disappearing gripper joint feedback and specific `UnsupportedCapabilityError` behaviour.
+- [x] Fixed RobotProfile safety-flag import coercion: `require_calibration` and `require_camera` now retain their input types so validation rejects quoted booleans and numeric substitutes instead of applying Python truthiness. Added JSON/YAML regression tests.
+- [x] Removed pre-validation integer/float coercions from profile import and made numeric validation reject booleans and strings. This now covers profile/calibration versions, command-age limits, actuator limits, gripper widths and workspace bounds; added field-by-field malformed-value tests.
+- [x] Enforced strict gripper command width types in ESP32, ROS 2 and vendor adapters, rejecting booleans/strings before transport or SDK calls; ESP32 also rejects unsupported force commands. Task-plan and recovery-plan parsing now use the same finite, profile-bounded numeric width validator.
+- [x] Added regression tests for bool/string widths across all hardware adapters and task-plan parsing.
+- [x] Kept the Robot Studio task UI/types capable of displaying optional invariant-violation evidence, but removed the copied M5 outcome field from this branch's older task manager because this branch does not yet contain the M5 active-invariant evaluator. Do not report invariant evaluation as implemented here; port the evaluator and its tests from the latest M5 base during branch integration.
+- [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
+- [x] Added workflow concurrency keyed by PR number or branch ref, cancelling superseded full-suite runs so the latest phase head receives CI capacity instead of leaving every intermediate push queued.
+- [x] Fixed vendor adapter identity across the runtime boundary: namespaced provider identifiers (`vendor:<provider>`) are accepted for profiles configured as `vendor_sdk`, while lookalike unscoped prefixes are rejected by the adapter and compatibility report.
+- [x] Added a LocalRobotRuntime integration test proving a vendor adapter with a namespaced provider identity can complete the runtime handshake and retain its provider identifier in diagnostics.
+- [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
+- [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
+
+### M6 integration boundary
+
+- The ROS 2 profile is an illustrative compatibility fixture, not a commissioned robot configuration.
+- The vendor adapter is an interface for future vendor-specific implementations, not a bundled proprietary driver.
+- Profile import remains non-activating; changing a live profile requires a separate trusted-host commissioning and approval process.
+- The compatibility report is diagnostic and does not replace the independent runtime safety supervisor.
+- `phase/m6-generalized-robot-compatibility` currently branches from the M4 line and is not based on the latest M5 PR head. Rebase/port the M6-only delta onto the verified M5 result before opening or merging the stacked M6 PR.
+
 ## Next phases
 
-1. Milestone 6 — ROS 2 / vendor adapter conformance, second-arm compatibility, and validated profile import/export.
+- Integrate M6 with the latest verified M5 branch and open its stacked PR.
+- Keep physical hardware commissioning separate from software CI.
 
 ## Verification policy
 

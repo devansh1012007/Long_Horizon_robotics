@@ -269,6 +269,11 @@ class TestTelemetryBuffer:
         assert not buffer.is_stale(now=10.2)
         assert buffer.is_stale(now=11.0)
 
+    def test_future_dated_sample_is_stale(self):
+        buffer = TelemetryBuffer(stale_after_s=0.5)
+        buffer.push(TelemetrySample(state=RobotState(timestamp=10.3)))
+        assert buffer.is_stale(now=10.2)
+
 
 # --------------------------------------------------------------------------- #
 # Extended belief state (§9.1) — backwards compatibility

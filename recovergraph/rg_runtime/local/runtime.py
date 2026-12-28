@@ -97,7 +97,16 @@ class LocalRobotRuntime:
             if capabilities.device_id != self.profile.robot.id:
                 raise RuntimeInterlockError(
                     "connected device ID does not match robot profile")
-            if capabilities.adapter != self.profile.robot.adapter:
+            expected_adapter = self.profile.robot.adapter
+            reported_adapter = capabilities.adapter
+            adapter_matches = (
+                reported_adapter == expected_adapter
+                or (
+                    expected_adapter == "vendor_sdk"
+                    and reported_adapter.startswith("vendor:")
+                )
+            )
+            if not adapter_matches:
                 raise RuntimeInterlockError(
                     "connected adapter does not match robot profile")
             if capabilities.actuator_count != len(self.profile.joint_order):
@@ -204,7 +213,10 @@ class LocalRobotRuntime:
         if telemetry is None:
             raise RuntimeInterlockError("no device telemetry has been received")
         age = telemetry.age(time.time())
-        if not math.isfinite(age) or age > self.telemetry_stale_after_s:
+        if not math.isfinite(age) or age < 0:
+            raise RuntimeInterlockError(
+                f"device telemetry timestamp is invalid or from the future ({age:.3f}s)")
+        if age > self.telemetry_stale_after_s:
             raise RuntimeInterlockError(
                 f"device telemetry is stale ({age:.3f}s old)")
 

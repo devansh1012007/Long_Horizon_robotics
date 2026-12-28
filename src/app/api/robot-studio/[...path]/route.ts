@@ -66,8 +66,16 @@ async function proxy(req: Request, context: Context) {
   }
 
   const { path: segments } = await context.params;
-  if (!segments.length || segments[0] !== "robots"
-      || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+  const profileValidationEndpoint =
+    method === "POST" &&
+    segments.length === 2 &&
+    segments[0] === "profiles" &&
+    segments[1] === "validate";
+  if (
+    !segments.length ||
+    (!profileValidationEndpoint && segments[0] !== "robots") ||
+    segments.some((segment) => !segment || segment === "." || segment === "..")
+  ) {
     return NextResponse.json({ error: "Unknown Robot Studio endpoint." }, { status: 404 });
   }
 

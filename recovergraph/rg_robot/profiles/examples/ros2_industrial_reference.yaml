@@ -1,0 +1,54 @@
+# Compatibility fixture only: not a commissioned robot profile.
+robot:
+  id: ros2-industrial-reference-001
+  name: Generic ROS 2 Six-Axis Reference Arm
+  manufacturer: example
+  model: ros2_control_six_axis_reference
+  adapter: ros2
+version: 1
+calibration_version: 0
+kinematics:
+  model_type: urdf
+  model_path: models/ros2_industrial_reference.urdf
+  base_frame: base_link
+  tool_frame: tool0
+  joint_order:
+    - axis_1_joint
+    - axis_2_joint
+    - axis_3_joint
+    - axis_4_joint
+    - axis_5_joint
+    - axis_6_joint
+actuators:
+  - {joint: axis_1_joint, type: ros2_control, min_position: -3.14, max_position: 3.14, max_velocity: 1.2}
+  - {joint: axis_2_joint, type: ros2_control, min_position: -2.10, max_position: 2.10, max_velocity: 1.0}
+  - {joint: axis_3_joint, type: ros2_control, min_position: -2.50, max_position: 2.50, max_velocity: 1.0}
+  - {joint: axis_4_joint, type: ros2_control, min_position: -3.14, max_position: 3.14, max_velocity: 1.5}
+  - {joint: axis_5_joint, type: ros2_control, min_position: -2.10, max_position: 2.10, max_velocity: 1.5}
+  - {joint: axis_6_joint, type: ros2_control, min_position: -3.14, max_position: 3.14, max_velocity: 1.5}
+gripper:
+  type: parallel_jaw
+  min_width: 0.0
+  max_width: 0.08
+workspace:
+  min: [-0.60, -0.60, 0.02]
+  max: [0.60, 0.60, 0.70]
+safety:
+  require_calibration: true
+  require_camera: true
+  maximum_command_age_ms: 250
+communication:
+  transport: ros2
+  heartbeat_ms: 100
+  joint_state_topic: /joint_states
+  trajectory_action: /joint_trajectory_controller/follow_joint_trajectory
+  gripper_action: /gripper_controller/follow_joint_trajectory
+  gripper_joint: gripper_finger_joint
+  estop_topic: /safety/estop
+coordinate_convention:
+  linear_unit: m
+  angular_unit: rad
+  handedness: right_handed
+  forward_axis: +x
+  left_axis: +y
+  up_axis: +z

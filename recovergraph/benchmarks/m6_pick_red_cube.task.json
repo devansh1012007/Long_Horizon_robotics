@@ -1,0 +1,56 @@
+{
+  "benchmark_id": "pick-red-cube-v1",
+  "description": "Symbolic pick task shared by the desktop ESP32 arm and generic ROS 2 six-axis reference arm.",
+  "safety_note": "Illustrative per-profile trajectories only. Replan, calibrate, supervise and commission each physical arm independently before motion.",
+  "task_graph": {
+    "task_id": "pick-red-cube",
+    "goal": "Pick the red cube",
+    "subgoals": [
+      {
+        "id": "pick-red",
+        "skill": "pick",
+        "args": {"obj": "red_cube"},
+        "pre": ["reachable(red_cube)", "gripper_empty"],
+        "eff": ["holding(red_cube)"]
+      }
+    ],
+    "depends_on": [],
+    "invariants": []
+  },
+  "step_plans_by_profile": {
+    "desktop-arm-001": {
+      "pick-red": {
+        "skill": "pick",
+        "trajectory": {
+          "joint_names": ["base_joint", "shoulder_joint", "elbow_joint", "wrist_joint_1", "wrist_joint_2", "wrist_joint_3"],
+          "times": [0.0, 1.0],
+          "positions": [[0, 0, 0, 0, 0, 0], [0.02, 0, 0, 0, 0, 0]]
+        },
+        "gripper_command": {"open": false},
+        "expected_effect": {
+          "object_id": "red-0",
+          "predicate": "object_lifted",
+          "target_pose": [0.10, 0.0, 0.02, 0.0],
+          "lift_height_m": 0.05
+        }
+      }
+    },
+    "ros2-industrial-reference-001": {
+      "pick-red": {
+        "skill": "pick",
+        "trajectory": {
+          "joint_names": ["axis_1_joint", "axis_2_joint", "axis_3_joint", "axis_4_joint", "axis_5_joint", "axis_6_joint"],
+          "times": [0.0, 1.0],
+          "positions": [[0, 0, 0, 0, 0, 0], [0.02, 0, 0, 0, 0, 0]]
+        },
+        "gripper_command": {"open": false},
+        "expected_effect": {
+          "object_id": "red-0",
+          "predicate": "object_lifted",
+          "target_pose": [0.10, 0.0, 0.02, 0.0],
+          "lift_height_m": 0.05
+        }
+      }
+    }
+  }
+}

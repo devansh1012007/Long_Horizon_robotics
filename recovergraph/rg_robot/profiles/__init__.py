@@ -2,6 +2,7 @@
 from .robot_profile import (
     ActuatorSpec,
     CommunicationSpec,
+    CoordinateConventionSpec,
     GripperSpec,
     KinematicsSpec,
     RobotIdentity,
@@ -12,7 +13,7 @@ from .robot_profile import (
 )
 
 __all__ = [
-    "ActuatorSpec", "CommunicationSpec", "GripperSpec", "KinematicsSpec",
+    "ActuatorSpec", "CommunicationSpec", "CoordinateConventionSpec", "GripperSpec", "KinematicsSpec",
     "RobotIdentity", "RobotProfile", "RobotProfileError", "SafetySpec",
     "WorkspaceSpec",
 ]

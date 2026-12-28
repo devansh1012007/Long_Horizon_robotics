@@ -13,6 +13,11 @@ Subpackages:
   gripper     Gripper models
   adapters    Simulation, ESP32, ROS 2 and vendor backends
 """
+from .compatibility import (
+    CompatibilityIssue,
+    RobotCompatibilityReport,
+    build_compatibility_report,
+)
 from .interfaces.robot_adapter import (
     AdapterError,
     CommandAck,
@@ -30,6 +35,7 @@ from .interfaces.robot_adapter import (
 )
 
 __all__ = [
+    "CompatibilityIssue", "RobotCompatibilityReport", "build_compatibility_report",
     "AdapterError", "CommandAck", "CommandRejectedError", "GripperCommand",
     "JointReading", "NotConnectedError", "RobotAdapter", "RobotCapabilities",
     "RobotState", "StopMode", "TelemetrySample", "UnsupportedCapabilityError",

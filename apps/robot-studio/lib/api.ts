@@ -5,6 +5,9 @@ import type {
   LeaseResponse,
   ManipulationTask,
   RobotDetail,
+  RobotProfileExport,
+  RobotProfileValidation,
+  RobotProfileDocument,
 } from "./types";
 
 export class RobotStudioApiError extends Error {
@@ -103,6 +106,18 @@ export const robotStudioApi = {
       `robots/${encodeURIComponent(id)}/calibration/approve`,
       { method: "POST", body: "{}" },
     ),
+
+  profile: (id: string) =>
+    request<RobotProfileExport>(`robots/${encodeURIComponent(id)}/profile`),
+  validateProfile: (payload: {
+    profile?: RobotProfileDocument;
+    profile_yaml?: string;
+  }) =>
+    request<RobotProfileValidation>("profiles/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   tasks: (id: string) =>
     request<{ tasks: ManipulationTask[] }>(`robots/${encodeURIComponent(id)}/tasks`),
   createTask: (id: string, payload: {

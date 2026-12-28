@@ -12,8 +12,10 @@ firmware watchdog (§6.4).
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
+from numbers import Real
 
 from ...interfaces.robot_adapter import (
     CommandAck,
@@ -26,11 +28,12 @@ from ...interfaces.robot_adapter import (
     RobotState,
     StopMode,
     TelemetrySample,
+    UnsupportedCapabilityError,
     positions_match_profile,
 )
 from ...profiles.robot_profile import RobotProfile
 from . import protocol as P
-from .transport import Transport, TransportError
+from .transport import PipeTransport, Transport, TransportError
 
 _LINK_ERRORS = (OSError, TransportError)
 
@@ -40,7 +43,8 @@ STOP_MODES = {StopMode.HOLD: "hold", StopMode.BRAKE: "brake",
 
 class Esp32RobotAdapter(RobotAdapter):
     adapter_name = "esp32_servo"
-    environment = "hardware"          # §3.1: never silently a simulation
+    # Environment is a read-only provenance label; a caller cannot
+    # downgrade a physical link after constructing the adapter.
 
     def __init__(
         self,
@@ -51,8 +55,13 @@ class Esp32RobotAdapter(RobotAdapter):
         if environment not in {"hardware", "esp32_protocol_simulation"}:
             raise ValueError(
                 "environment must be 'hardware' or 'esp32_protocol_simulation'")
+        if environment == "esp32_protocol_simulation" and type(transport) is not PipeTransport:
+            raise ValueError(
+                "esp32_protocol_simulation requires the in-memory PipeTransport; "
+                "serial and TCP transports must remain labelled hardware"
+            )
         self.transport = transport
-        self.environment = environment
+        self._environment = environment
         self._expected_device_id = device_id
         self._profile: RobotProfile | None = None
         self._protocol: P.HostProtocol | None = None
@@ -66,6 +75,10 @@ class Esp32RobotAdapter(RobotAdapter):
         self._heartbeat: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._joint_positions: dict[str, float] = {}
+
+    @property
+    def environment(self) -> str:
+        return self._environment
 
     # -- lifecycle ---------------------------------------------------------------- #
     def connect(self, profile: RobotProfile) -> None:
@@ -222,6 +235,11 @@ class Esp32RobotAdapter(RobotAdapter):
         assert self._protocol is not None and self._profile is not None
         self.get_capabilities().require("joint_control")
         positions_match_profile(positions, self._profile.joint_order)
+        if isinstance(duration_s, bool) or not isinstance(duration_s, Real):
+            raise CommandRejectedError("duration_s must be a real numeric value")
+        duration = float(duration_s)
+        if not math.isfinite(duration) or duration <= 0:
+            raise CommandRejectedError("duration_s must be finite and positive")
         for joint, target in positions.items():
             spec = self._profile.actuator(joint)
             if spec is not None and not spec.contains(target):
@@ -231,7 +249,7 @@ class Esp32RobotAdapter(RobotAdapter):
                     f"{spec.max_position:.3f}]")
         ordered = [positions[j] for j in self._profile.joint_order]
         env = self._protocol.trajectory_segment(
-            ordered, int(max(0.0, duration_s) * 1000.0),
+            ordered, int(duration * 1000.0),
             command_id=command_id)
         return self._send_and_wait(env)
 
@@ -249,7 +267,35 @@ class Esp32RobotAdapter(RobotAdapter):
 
     def command_gripper(self, command: GripperCommand) -> CommandAck:
         self.get_capabilities().require("gripper")
-        env = self._protocol.gripper(command.width, command.open)
+        profile = self._profile
+        if profile is None or self._protocol is None:
+            raise NotConnectedError("ESP32 adapter is not connected")
+        if command.force is not None:
+            raise UnsupportedCapabilityError("ESP32 force control is not configured")
+        if command.width is not None and command.open is not None:
+            raise CommandRejectedError(
+                "gripper command must specify open or width, not both"
+            )
+        width = None
+        if command.width is None:
+            if type(command.open) is not bool:
+                raise CommandRejectedError(
+                    "gripper command must specify a boolean open value or numeric width"
+                )
+        else:
+            if isinstance(command.width, bool) or not isinstance(command.width, Real):
+                raise CommandRejectedError("gripper width must be a numeric value")
+            width = float(command.width)
+            spec = profile.gripper
+            if (
+                not math.isfinite(width)
+                or spec is None
+                or not spec.min_width <= width <= spec.max_width
+            ):
+                raise CommandRejectedError(
+                    "gripper width is invalid or outside profile limits"
+                )
+        env = self._protocol.gripper(width, command.open)
         return self._send_and_wait(env)
 
     def stop(self, mode: StopMode = StopMode.HOLD) -> None:
