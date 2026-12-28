@@ -157,7 +157,7 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI p
 
 ## Milestone 6 — generalized robot compatibility
 
-Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 development branch, not yet an integrated release branch.
+Ported to `phase/m6-generalized-robot-compatibility-rebased` directly on the verified M5 head. The original `phase/m6-generalized-robot-compatibility` development branch was left unchanged; stacked PR #17 is open.
 
 - [x] Added a ROS 2 `ros2_control` adapter with a lazily loaded `rclpy` transport, profile-bound joint/action names, measured joint-state validation, gripper routing and e-stop monitoring.
 - [x] Added a vendor SDK adapter contract and normalization layer. Proprietary vendor drivers must implement the narrow driver interface; no specific vendor SDK or physical arm is claimed tested.
@@ -206,12 +206,12 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Removed pre-validation integer/float coercions from profile import and made numeric validation reject booleans and strings. This now covers profile/calibration versions, command-age limits, actuator limits, gripper widths and workspace bounds; added field-by-field malformed-value tests.
 - [x] Enforced strict gripper command width types in ESP32, ROS 2 and vendor adapters, rejecting booleans/strings before transport or SDK calls; ESP32 also rejects unsupported force commands. Task-plan and recovery-plan parsing now use the same finite, profile-bounded numeric width validator.
 - [x] Added regression tests for bool/string widths across all hardware adapters and task-plan parsing.
-- [x] Kept the Robot Studio task UI/types capable of displaying optional invariant-violation evidence, but removed the copied M5 outcome field from this branch's older task manager because this branch does not yet contain the M5 active-invariant evaluator. Do not report invariant evaluation as implemented here; port the evaluator and its tests from the latest M5 base during branch integration.
+- [x] During the clean M6 integration, retained M5's active-invariant evaluator and its regression tests, then layered M6 hardware-readiness gates on top. Do not use the older, unre-based branch as the integrated implementation.
 - [x] Extended CI push triggers to `phase/**` so stacked milestone branches can run the same full test/build gates before they are merged into one another.
 - [x] Added workflow concurrency keyed by PR number or branch ref, cancelling superseded full-suite runs so the latest phase head receives CI capacity instead of leaving every intermediate push queued.
 - [x] Fixed vendor adapter identity across the runtime boundary: namespaced provider identifiers (`vendor:<provider>`) are accepted for profiles configured as `vendor_sdk`, while lookalike unscoped prefixes are rejected by the adapter and compatibility report.
 - [x] Added a LocalRobotRuntime integration test proving a vendor adapter with a namespaced provider identity can complete the runtime handshake and retain its provider identifier in diagnostics.
-- [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
+- [x] M6 CI passed on rebased head `30147cafdf317085c1ee2faea264bbd62b1e829b`: all four jobs passed in push run `52288111266` and PR run `52291108592` (Python/RecoverGraph tests, dashboard, ESP32 firmware, container images and GHCR Compose validation).
 - [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
 
 ### M6 integration boundary
@@ -220,11 +220,12 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - The vendor adapter is an interface for future vendor-specific implementations, not a bundled proprietary driver.
 - Profile import remains non-activating; changing a live profile requires a separate trusted-host commissioning and approval process.
 - The compatibility report is diagnostic and does not replace the independent runtime safety supervisor.
-- `phase/m6-generalized-robot-compatibility` currently branches from the M4 line and is not based on the latest M5 PR head. Rebase/port the M6-only delta onto the verified M5 result before opening or merging the stacked M6 PR.
+- The original `phase/m6-generalized-robot-compatibility` branch still has its historical M4 ancestry. The integration branch `phase/m6-generalized-robot-compatibility-rebased` is based on M5, compares as one commit ahead/zero behind M5, and is proposed by PR #17.
 
 ## Next phases
 
-- Integrate M6 with the latest verified M5 branch and open its stacked PR.
+- M6 PR #17 is open and its push/PR CI is green; merge it only after its M5 dependency is accepted, in stack order.
+- M7 PR #18 is open and ready for review on top of M6; do not merge it ahead of M6.
 - Keep physical hardware commissioning separate from software CI.
 
 ## Verification policy
@@ -250,7 +251,7 @@ physical commissioning or automatic motion replay.
 - [x] Refuse appends to malformed, truncated or hash-invalid ledgers. Fsync appended records before returning.
 - [x] Validate the JSONL schema, reject duplicate JSON keys and non-finite JSON constants, and detect payload edits, row deletion/reordering and trailing truncation.
 - [x] Add recovergraph-ledger verify and recovergraph-ledger replay; replay is read-only event inspection and never loads robot adapters or sends commands.
-- [ ] Run the full CI suite and inspect the exact PR-head workflow result.
+- [x] Full push and PR CI passed on exact head `cbe605ee40e67690361dba5e597a724e6004f657`: runs `52296239850` and `52296248501`, all four jobs green in each.
 
 ### M7 integrity boundary
 
