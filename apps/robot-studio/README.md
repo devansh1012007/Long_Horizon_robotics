@@ -185,8 +185,10 @@ filled with fabricated state.
 
 ### M5 verified manipulation boundary
 
-The Tasks workspace registers an operator-authored task DAG and one bounded
-joint-space trajectory per subgoal. Creating a task is plan-only; it does not
+The Tasks workspace registers an operator-authored task DAG and bounded
+joint-space trajectories per subgoal. A pick plan has an approach trajectory,
+an explicit gripper close, and a separate post-grasp lift trajectory. Creating
+a task is plan-only; it does not
 arm or move the robot. Every step and every recovery motion requires its own
 explicit confirmation while the same operator holds the current robot lease.
 The runtime re-checks lease ownership between trajectory segments and the
@@ -201,15 +203,22 @@ current joint telemetry, remain within configured duration/point bounds, and
 pass the independent local safety supervisor. Physical hardware execution is
 blocked unless measured joint feedback is advertised.
 
-A task step may include one explicit gripper open/close/width command. The
-adapter must advertise gripper capability and the robot profile must define
-valid width limits. Force commands are disabled because no calibrated force
-limit is available. A pick whose graph effect declares `holding(object)`
-requires an object-lifted observation with the expected detector class,
-confidence of at least 0.90, freshness within 0.50 seconds, and a gripper state
-of `closed` or `holding`. A place whose graph effect declares
-`gripper_empty` also requires camera pose verification and a gripper state of
-`open`.
+Pick steps require `reachable(object_class)` and `gripper_empty` before
+motion, then execute an approach trajectory, one explicit gripper close and a
+separate lift trajectory. Before the lift path can start, a fresh persisted
+observation must still see the expected object class/track with confidence at
+least 0.90 and age no greater than 0.50 seconds, and the gripper must report
+`closed` or `holding`. The safety supervisor reviews the lift against a new
+scene snapshot with the object marked as held. A place step requires a
+`holding(object_class)` precondition, an in-workspace target pose, a
+place trajectory and one explicit gripper open command; completion requires
+both the camera pose predicate and an `open` gripper state.
+
+The adapter must advertise gripper capability and the robot profile must
+define valid width limits. Force commands are disabled because no calibrated
+force limit is available. Unknown preconditions are rejected. A downstream
+step is marked stale even when it had previously been verified if an upstream
+effect it depended on becomes uncertain.
 
 Every step starts with a durable approval record in the configured
 `ledger_path`. Trajectory segments, gripper acknowledgement/telemetry and
