@@ -43,7 +43,8 @@ STOP_MODES = {StopMode.HOLD: "hold", StopMode.BRAKE: "brake",
 
 class Esp32RobotAdapter(RobotAdapter):
     adapter_name = "esp32_servo"
-    environment = "hardware"          # §3.1: never silently a simulation
+    # Environment is a read-only provenance label; a caller cannot
+    # downgrade a physical link after constructing the adapter.
 
     def __init__(
         self,
@@ -60,7 +61,7 @@ class Esp32RobotAdapter(RobotAdapter):
                 "serial and TCP transports must remain labelled hardware"
             )
         self.transport = transport
-        self.environment = environment
+        self._environment = environment
         self._expected_device_id = device_id
         self._profile: RobotProfile | None = None
         self._protocol: P.HostProtocol | None = None
@@ -74,6 +75,10 @@ class Esp32RobotAdapter(RobotAdapter):
         self._heartbeat: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._joint_positions: dict[str, float] = {}
+
+    @property
+    def environment(self) -> str:
+        return self._environment
 
     # -- lifecycle ---------------------------------------------------------------- #
     def connect(self, profile: RobotProfile) -> None:
