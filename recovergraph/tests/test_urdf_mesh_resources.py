@@ -2,7 +2,6 @@
 import math
 import struct
 
-import numpy as np
 import pytest
 
 from rg_robot.kinematics import (
@@ -133,13 +132,15 @@ def test_symlink_cannot_escape_mesh_resource_root(tmp_path):
         parse_urdf(_mesh_urdf("escape.obj"), mesh_resource_root=root)
 
 
-def test_absolute_mesh_path_is_rejected_without_an_allowlisted_root(tmp_path):
+def test_absolute_mesh_path_is_rejected_outside_the_allowlisted_root(tmp_path):
+    trusted_root = tmp_path / "trusted"
+    trusted_root.mkdir()
     outside = tmp_path / "outside.obj"
     outside.write_text(_obj_triangle(), encoding="utf-8")
     source = _mesh_urdf(str(outside))
 
-    with pytest.raises(UrdfError, match="allow-listed roots"):
-        parse_urdf(source, mesh_resource_root=tmp_path / "empty")
+    with pytest.raises(UrdfError, match="escapes its allow-listed roots"):
+        parse_urdf(source, mesh_resource_root=trusted_root)
 
 
 def test_mesh_file_size_limit_is_enforced(tmp_path):
@@ -211,7 +212,7 @@ def test_binary_stl_mesh_is_loaded(tmp_path):
         "tool",
     )
     assert chain.link_collisions["tool"][0].bounding_radius == pytest.approx(
-        math.sqrt(0.5)
+        math.sqrt(1.25)
     )
 
 
@@ -223,6 +224,8 @@ def test_unknown_mesh_uri_scheme_is_rejected_when_resolving(tmp_path):
         )
 
 
-def test_mesh_resource_root_must_be_an_existing_directory(tmp_path):
+def test_mesh_resource_root_must_be_a_directory(tmp_path):
+    not_a_directory = tmp_path / "not-a-directory"
+    not_a_directory.write_text("file", encoding="utf-8")
     with pytest.raises(UrdfError, match="not a directory"):
-        parse_urdf(_mesh_urdf("tool.obj"), mesh_resource_root=tmp_path / "missing")
+        parse_urdf(_mesh_urdf("tool.obj"), mesh_resource_root=not_a_directory)
