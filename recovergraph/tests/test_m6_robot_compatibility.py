@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import math
+import sys
+import threading
 import time
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -343,6 +346,135 @@ class TestRos2ControlAdapter:
         with pytest.raises(Exception):
             adapter.command_gripper(GripperCommand(open=False))
         adapter.disconnect()
+
+
+class TestRos2TransportStopRace:
+    def test_stop_during_goal_acceptance_cancels_goal_before_execution(self, monkeypatch):
+        from rg_robot.adapters.ros2.rclpy_transport import RclpyRos2Transport
+
+        class PendingFuture:
+            def __init__(self):
+                self._done = False
+                self._result = None
+                self._callbacks = []
+                self._lock = threading.Lock()
+
+            def add_done_callback(self, callback):
+                with self._lock:
+                    if self._done:
+                        call_now = True
+                    else:
+                        self._callbacks.append(callback)
+                        call_now = False
+                if call_now:
+                    callback(self)
+
+            def set_result(self, value):
+                with self._lock:
+                    self._done = True
+                    self._result = value
+                    callbacks = list(self._callbacks)
+                    self._callbacks.clear()
+                for callback in callbacks:
+                    callback(self)
+
+            def result(self):
+                return self._result
+
+        class GoalHandle:
+            accepted = True
+
+            def __init__(self):
+                self.cancel_calls = 0
+
+            def cancel_goal_async(self):
+                self.cancel_calls += 1
+                future = PendingFuture()
+                future.set_result(SimpleNamespace(goals_canceling=[object()]))
+                return future
+
+            def get_result_async(self):
+                future = PendingFuture()
+                future.set_result(SimpleNamespace(
+                    status=4,
+                    result=SimpleNamespace(error_code=0, error_string=""),
+                ))
+                return future
+
+        class Goal:
+            def __init__(self):
+                self.trajectory = SimpleNamespace(
+                    header=SimpleNamespace(stamp=None),
+                    joint_names=[],
+                    points=[],
+                )
+
+        class Duration:
+            def __init__(self, *, sec, nanosec):
+                self.sec = sec
+                self.nanosec = nanosec
+
+        action_msgs = ModuleType("action_msgs")
+        action_msgs_msg = ModuleType("action_msgs.msg")
+        action_msgs_msg.GoalStatus = SimpleNamespace(STATUS_SUCCEEDED=4)
+        action_msgs.msg = action_msgs_msg
+        builtin_interfaces = ModuleType("builtin_interfaces")
+        builtin_interfaces_msg = ModuleType("builtin_interfaces.msg")
+        builtin_interfaces_msg.Duration = Duration
+        builtin_interfaces.msg = builtin_interfaces_msg
+        monkeypatch.setitem(sys.modules, "action_msgs", action_msgs)
+        monkeypatch.setitem(sys.modules, "action_msgs.msg", action_msgs_msg)
+        monkeypatch.setitem(sys.modules, "builtin_interfaces", builtin_interfaces)
+        monkeypatch.setitem(sys.modules, "builtin_interfaces.msg", builtin_interfaces_msg)
+
+        class Client:
+            def __init__(self):
+                self.goal_future = PendingFuture()
+                self.submitted = threading.Event()
+
+            def send_goal_async(self, goal):
+                assert goal.trajectory.joint_names == ["joint_1"]
+                self.submitted.set()
+                return self.goal_future
+
+        transport = RclpyRos2Transport()
+        client = Client()
+        handle = GoalHandle()
+        transport._action_type = SimpleNamespace(Goal=Goal)
+        transport._joint_trajectory_point_type = lambda: SimpleNamespace()
+        transport._node = SimpleNamespace(
+            get_clock=lambda: SimpleNamespace(
+                now=lambda: SimpleNamespace(to_msg=lambda: "ros-time")
+            )
+        )
+        transport._action_clients["/arm/follow_joint_trajectory"] = client
+
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.setdefault(
+                "value",
+                transport.send_trajectory(
+                    "/arm/follow_joint_trajectory",
+                    ["joint_1"],
+                    [(0.5, [0.2])],
+                    1.0,
+                ),
+            ),
+            daemon=True,
+        )
+        worker.start()
+        assert client.submitted.wait(1.0), "trajectory was not submitted"
+
+        # At this point send_goal_async has been called but the controller
+        # has not returned a goal handle, which used to make cancel a no-op.
+        transport.cancel("/arm/follow_joint_trajectory")
+        client.goal_future.set_result(handle)
+        worker.join(1.0)
+
+        assert not worker.is_alive(), "trajectory sender did not finish"
+        assert handle.cancel_calls == 1
+        assert result["value"][0] is False
+        assert "stopped while awaiting goal acceptance" in result["value"][1]
 
 
 class TestVendorSdkAdapter:
