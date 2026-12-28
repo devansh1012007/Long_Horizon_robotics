@@ -79,6 +79,23 @@ def build_compatibility_report(
         profile_valid = False
         add("profile_invalid", str(exc))
 
+    allowed_environments = {
+        "kinematic_sim": {"kinematic_simulation"},
+        "esp32_servo": {"hardware", "esp32_protocol_simulation"},
+        "ros2": {"hardware"},
+        "vendor_sdk": {"hardware"},
+    }.get(profile.robot.adapter, {"hardware"})
+    if (
+        not isinstance(environment, str)
+        or environment not in allowed_environments
+    ):
+        add(
+            "environment_mismatch",
+            f"environment {environment!r} is not valid for adapter "
+            f"{profile.robot.adapter!r}; expected one of "
+            f"{sorted(allowed_environments)}",
+        )
+
     model_ready = False
     if profile.kinematics.model_type == "urdf":
         try:
