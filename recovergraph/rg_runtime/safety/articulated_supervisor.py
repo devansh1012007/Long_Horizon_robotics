@@ -226,8 +226,9 @@ class ArticulatedSafetySupervisor:
                         violations.append({
                             "check": "scene_collision_geometry_incomplete",
                             "detail": (
-                                f"missing link geometry={list(result.missing_links)}; "
-                                f"unsupported geometry={list(result.unsupported_geometries)}"
+                                f"missing links={list(result.missing_links)}; "
+                                f"unsupported geometries="
+                                f"{list(result.unsupported_geometries)}"
                             ),
                             "sample_t": float(sample_time),
                         })
@@ -238,7 +239,8 @@ class ArticulatedSafetySupervisor:
                             "check": "object_clearance",
                             "detail": (
                                 f"link {pair.link_name} ({pair.geometry_name}) "
-                                f"within {pair.separation_m:.3f} m of {pair.object_name}; "
+                                f"within {pair.separation_m:.3f} m of "
+                                f"{pair.object_name}; "
                                 f"required separation is "
                                 f"{pair.required_separation_m:.3f} m at "
                                 f"t={sample_time:.2f}"
