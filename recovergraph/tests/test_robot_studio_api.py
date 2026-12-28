@@ -978,6 +978,25 @@ class TestVerifiedManipulationTasks:
         worker.start()
         assert command_started.wait(2.0), "first trajectory segment never started"
 
+        manual_arm = client.post(
+            "/api/v1/robots/studio-test-arm/arm",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert manual_arm.status_code == 409
+        manual_jog = client.post(
+            "/api/v1/robots/studio-test-arm/jog-step",
+            headers=headers(),
+            json={
+                "session_id": session_id,
+                "joint": "joint_1",
+                "direction": 1,
+                "speed_rad_s": 0.1,
+                "duration_s": 0.1,
+            },
+        )
+        assert manual_jog.status_code == 409
+
         stopped = client.post(
             "/api/v1/robots/studio-test-arm/stop",
             headers=headers(),
@@ -1390,4 +1409,71 @@ class TestVerifiedManipulationTasks:
         assert steps["place-red"]["status"] == "stale"
         assert "place-red" in failed.json()["stale_steps"]
         assert adapter.commands and len(adapter.commands) == 1
+
+
+
+    def test_software_stop_interrupts_manual_jog_without_holding_control_lock(self):
+        client, adapter, _ = make_client()
+        client.post("/api/v1/robots/studio-test-arm/connect", headers=headers())
+        lease = client.post(
+            "/api/v1/robots/studio-test-arm/control-lease",
+            headers=headers(),
+            json={"mode": "manual", "ttl_s": 15},
+        )
+        assert lease.status_code == 200
+        session_id = lease.json()["lease"]["session_id"]
+        armed = client.post(
+            "/api/v1/robots/studio-test-arm/arm",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert armed.status_code == 200
+
+        command_started = threading.Event()
+        release_command = threading.Event()
+        original_move = adapter.move_to_joint_positions
+        original_stop = adapter.stop
+
+        def blocking_move(positions, duration_s, command_id=None):
+            command_started.set()
+            assert release_command.wait(3.0), "test jog command was not released"
+            return original_move(positions, duration_s, command_id)
+
+        def stop_and_release(mode=StopMode.HOLD):
+            original_stop(mode)
+            release_command.set()
+
+        adapter.move_to_joint_positions = blocking_move
+        adapter.stop = stop_and_release
+        response_holder = {}
+
+        def jog():
+            response_holder["response"] = client.post(
+                "/api/v1/robots/studio-test-arm/jog-step",
+                headers=headers(),
+                json={
+                    "session_id": session_id,
+                    "joint": "joint_1",
+                    "direction": 1,
+                    "speed_rad_s": 0.1,
+                    "duration_s": 0.1,
+                },
+            )
+
+        worker = threading.Thread(target=jog, daemon=True)
+        worker.start()
+        assert command_started.wait(2.0), "manual jog did not reach the adapter"
+        stopped = client.post(
+            "/api/v1/robots/studio-test-arm/stop",
+            headers=headers(),
+            json={},
+        )
+        assert stopped.status_code == 200, stopped.text
+        worker.join(timeout=3.0)
+        assert not worker.is_alive(), "manual jog held the control lock and blocked stop"
+        assert response_holder["response"].status_code == 409
+        assert len(adapter.commands) == 1
+        assert adapter.stop_count >= 1
+        assert adapter.connected is True
+        assert registry_state := True
 
