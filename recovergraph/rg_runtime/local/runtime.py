@@ -36,6 +36,11 @@ from rg_runtime.execution.state_machine import (
     RobotExecutionStateMachine,
 )
 from .commissioning import CommissioningRecord, CommissioningValidationError
+from .instance_lock import (
+    RuntimeInstanceLock,
+    RuntimeInstanceLockError,
+    default_runtime_instance_lock_path,
+)
 
 
 class RuntimeInterlockError(RuntimeError):
@@ -67,6 +72,7 @@ class LocalRobotRuntime:
         safety_supervisor=None,
         telemetry_stale_after_s: float = 1.0,
         ledger_path: str | Path | None = None,
+        instance_lock_path: str | Path | None = None,
     ):
         if not math.isfinite(telemetry_stale_after_s) or telemetry_stale_after_s <= 0:
             raise ValueError("telemetry_stale_after_s must be finite and positive")
@@ -82,6 +88,19 @@ class LocalRobotRuntime:
         self._execution_lock = threading.RLock()
         self._connected = False
         self._last_diagnostics: list[str] = []
+        simulation_environments = {
+            "kinematic_simulation",
+            "esp32_protocol_simulation",
+            "mujoco_simulation",
+        }
+        if instance_lock_path is not None:
+            self.instance_lock = RuntimeInstanceLock(instance_lock_path)
+        elif self.environment not in simulation_environments:
+            self.instance_lock = RuntimeInstanceLock(
+                default_runtime_instance_lock_path(self.profile.robot.id)
+            )
+        else:
+            self.instance_lock = None
 
     @property
     def environment(self) -> str:
@@ -91,8 +110,19 @@ class LocalRobotRuntime:
         if self._connected:
             raise RuntimeStateError("runtime is already connected")
         self.profile.validate()
-        self.adapter.connect(self.profile)
+        if self.instance_lock is not None:
+            try:
+                self.instance_lock.acquire(
+                    robot_id=self.profile.robot.id,
+                    runtime_id=self.runtime_id,
+                )
+            except RuntimeInstanceLockError as exc:
+                raise RuntimeInterlockError(str(exc)) from exc
+
+        adapter_connect_attempted = False
         try:
+            adapter_connect_attempted = True
+            self.adapter.connect(self.profile)
             capabilities = self.adapter.get_capabilities()
             if capabilities.device_id != self.profile.robot.id:
                 raise RuntimeInterlockError(
@@ -114,26 +144,64 @@ class LocalRobotRuntime:
                     "connected actuator count does not match profile joint count")
             state = self.adapter.get_robot_state()
             if not state.connected:
-                raise RuntimeInterlockError("adapter handshake completed but device is disconnected")
+                raise RuntimeInterlockError(
+                    "adapter handshake completed but device is disconnected"
+                )
             self._connected = True
-            self.state_machine.transition(ExecutionState.CONNECTED, "device handshake complete")
+            self.state_machine.transition(
+                ExecutionState.CONNECTED, "device handshake complete"
+            )
             if self.environment == "hardware":
                 blockers = self._commissioning_blockers()
                 if blockers:
                     self._last_diagnostics = blockers
                     self.state_machine.transition(
                         ExecutionState.CALIBRATION_REQUIRED,
-                        "hardware commissioning is incomplete")
+                        "hardware commissioning is incomplete",
+                    )
                 else:
                     self.state_machine.transition(
-                        ExecutionState.IDLE, "commissioning record validated")
+                        ExecutionState.IDLE, "commissioning record validated"
+                    )
             else:
                 self.state_machine.transition(
-                    ExecutionState.IDLE, "non-hardware adapter connected")
+                    ExecutionState.IDLE, "non-hardware adapter connected"
+                )
             return self.diagnostics()
         except Exception:
-            self.adapter.disconnect()
+            cleanup_succeeded = not adapter_connect_attempted
+            if adapter_connect_attempted:
+                try:
+                    self.adapter.disconnect()
+                    cleanup_succeeded = True
+                except Exception:
+                    cleanup_succeeded = False
             self._connected = False
+            if cleanup_succeeded:
+                if self.instance_lock is not None and self.instance_lock.held:
+                    self.instance_lock.release()
+                if self.state_machine.state is not ExecutionState.DISCONNECTED:
+                    try:
+                        self.state_machine.transition(
+                            ExecutionState.DISCONNECTED,
+                            "adapter connection attempt was rolled back",
+                        )
+                    except InvalidTransition:
+                        pass
+            else:
+                # Keep the process lock when transport teardown cannot be
+                # confirmed. An operator may retry disconnect; a second
+                # runtime must not be allowed to claim the possibly-live arm.
+                if self.state_machine.state not in (
+                    ExecutionState.DISCONNECTED, ExecutionState.FAULTED,
+                ):
+                    try:
+                        self.state_machine.transition(
+                            ExecutionState.FAULTED,
+                            "adapter teardown failed after connection attempt",
+                        )
+                    except InvalidTransition:
+                        pass
             raise
 
     def _commissioning_blockers(self) -> list[str]:
@@ -179,6 +247,11 @@ class LocalRobotRuntime:
             "emergency_stop": bool(state and state.emergency_stop),
             "telemetry_age_s": telemetry_age,
             "commissioning_blockers": blockers,
+            "runtime_instance_lock": (
+                self.instance_lock.diagnostics()
+                if self.instance_lock is not None
+                else {"enabled": False, "held": False, "path": None, "owner": None}
+            ),
             "cloud_dependency": False,
         }
 
@@ -643,27 +716,40 @@ class LocalRobotRuntime:
 
     def _disconnect_locked(self) -> None:
         if not self._connected:
+            if self.instance_lock is not None and self.instance_lock.held:
+                # A previous connection attempt could not confirm teardown.
+                # Retry it before releasing exclusive process ownership.
+                self.adapter.disconnect()
+                self.instance_lock.release()
+                if self.state_machine.state is not ExecutionState.DISCONNECTED:
+                    try:
+                        self.state_machine.transition(
+                            ExecutionState.DISCONNECTED,
+                            "adapter teardown confirmed after failed connect",
+                        )
+                    except InvalidTransition:
+                        pass
             return
         current = self.state_machine.state
-        if current in (ExecutionState.ARMED, ExecutionState.EXECUTING,
-                       ExecutionState.PAUSED):
+        if current in (
+            ExecutionState.ARMED,
+            ExecutionState.EXECUTING,
+            ExecutionState.PAUSED,
+        ):
             try:
                 self.adapter.stop(StopMode.HOLD)
             except Exception:
                 pass
+        # Keep the instance lock until adapter teardown has succeeded.
+        self.adapter.disconnect()
+        self._connected = False
         current = self.state_machine.state
-        if current is ExecutionState.ARMED:
-            self.state_machine.transition(ExecutionState.IDLE, "runtime disconnect")
-        elif current is ExecutionState.EXECUTING:
-            self.state_machine.transition(ExecutionState.PAUSED, "runtime disconnect")
-            self.state_machine.transition(ExecutionState.FAULTED, "execution interrupted by disconnect")
-        elif current is ExecutionState.PAUSED:
-            self.state_machine.transition(ExecutionState.FAULTED, "runtime disconnect")
-        if self.state_machine.state is not ExecutionState.DISCONNECTED:
-            self.adapter.disconnect()
-            self._connected = False
+        if current is not ExecutionState.DISCONNECTED:
             self.state_machine.transition(
-                ExecutionState.DISCONNECTED, "local adapter disconnected")
+                ExecutionState.DISCONNECTED, "local adapter disconnected"
+            )
+        if self.instance_lock is not None and self.instance_lock.held:
+            self.instance_lock.release()
 
     def __enter__(self):
         self.connect()

@@ -327,3 +327,25 @@ Active on \`phase/m9-crash-safe-task-persistence\`, based on M8 merge commit
 - SQLite is operational task state, not a signed forensic audit log.
 - M7 remains authoritative for command/effect evidence; M8 signed checkpoints can externally anchor its chain tip.
 - A profile fingerprint change archives the old task rather than attaching it to the current runtime.
+
+
+## Milestone 10 — exclusive local hardware runtime ownership
+
+Active on \`phase/m10-exclusive-hardware-runtime\`, based on M9 merge commit
+\`d25b9ed6d69f1587e983d841e922af04fe9e3f59\`.
+
+- [x] Add a non-blocking OS advisory lock keyed by robot ID for hardware runtimes.
+- [x] Acquire exclusive ownership before calling the hardware adapter's \`connect()\`.
+- [x] Keep the lock for the full adapter session; release only after successful adapter teardown.
+- [x] Retain the lock if teardown cannot be confirmed, and expose lock path/owner metadata in diagnostics.
+- [x] Use a stable per-user default path and allow an explicit lock path for deployment coordination.
+- [x] Add same-process and cross-process lock tests plus runtime integration tests for adapter exclusion and handshake-failure cleanup.
+- [ ] Run M10 Python/RecoverGraph and full push/PR/container CI.
+- [ ] Validate lock behavior on the target Linux edge host and through the actual service supervisor.
+
+### M10 boundary
+
+- Advisory locks coordinate cooperating processes on the same host and shared lock path.
+- They do not coordinate machines using different paths, different per-user roots,
+  or programs that directly access the robot controller without this runtime.
+- The lock is not an emergency stop, safety supervisor, calibration record or hardware certification.

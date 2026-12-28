@@ -1,7 +1,9 @@
 """Robot Studio local gateway, authentication, lease and jog API tests."""
 import json
 import math
+import tempfile
 import threading
+import uuid
 
 import pytest
 import time
@@ -154,6 +156,12 @@ def make_client(*, environment="kinematic_simulation", joint_feedback=True):
         make_profile(require_camera=(environment == "hardware")),
         adapter,
         safety_supervisor=AcceptingSafetySupervisor(),
+        instance_lock_path=(
+            tempfile.gettempdir()
+            + "/recovergraph-studio-test-locks/"
+            + uuid.uuid4().hex
+            + ".lock"
+        ),
     )
     registry = RobotStudioRegistry()
     registry.register(

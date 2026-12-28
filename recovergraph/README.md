@@ -260,3 +260,21 @@ previously verified effects in unfinished tasks become \`stale\`. Operators
 must obtain fresh camera/robot observations and explicitly revalidate before
 continuing. No task is automatically resumed. See
 [the M9 persistence and recovery design](docs/robotics/crash-safe-task-persistence.md).
+
+
+## Exclusive local hardware runtime ownership (M10)
+
+Hardware runtimes acquire a non-blocking OS advisory lock keyed by robot ID
+before opening the adapter. A second process using the same robot lock path is
+rejected before its adapter's \`connect()\` is called. The lock remains held for
+the adapter session and is released only after successful teardown. If
+disconnect cannot be confirmed, the lock is retained and diagnostics expose
+the owner metadata.
+
+On Linux, the default lock is under \`$XDG_RUNTIME_DIR/recovergraph/robot-locks\`
+or a per-user directory below the system temporary directory. Run hardware
+runtime processes under one dedicated service account, or provide the same
+explicit \`instance_lock_path\` to every cooperating process. The lock is a
+same-host process-coordination mechanism, not a distributed lock, a hardware
+safety interlock, or a replacement for the physical emergency stop. Direct
+controller access by a program that ignores the lock is outside its scope.
