@@ -1119,6 +1119,7 @@ class ManipulationTaskManager:
 
             post = None
             verification = None
+            post_gripper_state = None
             observation_error = None
             try:
                 post, _post_scene = self._capture()
