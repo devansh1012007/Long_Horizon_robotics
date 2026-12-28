@@ -36,8 +36,6 @@ class KinematicSimAdapter(RobotAdapter):
     """Joint-state simulator honoring the profile limits."""
 
     adapter_name = "kinematic_sim"
-    environment = "kinematic_simulation"       # §3.1
-
     def __init__(self):
         self._profile: RobotProfile | None = None
         self._positions: dict[str, float] = {}
@@ -47,6 +45,10 @@ class KinematicSimAdapter(RobotAdapter):
         self._capabilities: RobotCapabilities | None = None
 
     # -- lifecycle ------------------------------------------------------------- #
+    @property
+    def environment(self) -> str:
+        return "kinematic_simulation"
+
     def connect(self, profile: RobotProfile) -> None:
         self._profile = profile
         self._positions = {j: 0.0 for j in profile.joint_order}
