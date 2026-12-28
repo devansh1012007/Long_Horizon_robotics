@@ -510,6 +510,26 @@ class TestRos2ControlAdapter:
         finally:
             adapter.disconnect()
 
+    def test_ros2_gripper_capability_requires_live_gripper_joint_feedback(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            gripper_joint = profile.communication.gripper_joint
+            adapter._joint_positions.pop(gripper_joint, None)
+
+            capabilities = adapter.get_capabilities()
+            state = adapter.get_robot_state()
+
+            assert capabilities.gripper is False
+            assert state.gripper.state == "unknown"
+            with pytest.raises(Exception):
+                adapter.command_gripper(GripperCommand(open=False))
+            assert transport.action_calls == []
+        finally:
+            adapter.disconnect()
+
     def test_missing_gripper_action_is_a_disabled_feature_not_fake_support(self):
         data = load_profile(ROS2_PROFILE).to_dict()
         data["communication"]["gripper_action"] = None
