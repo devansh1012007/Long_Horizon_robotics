@@ -9,7 +9,7 @@ feature, not a motion-replay engine and not a hardware commissioning claim.
 ## Record format
 
 New rows include:
-- integrity_version: currently 1.
+- integrity_version: new writes use version 2. The verifier also reads version 1 logs from the earlier M7 draft.
 - integrity_sequence: one-based physical row number.
 - previous_hash: SHA-256 digest of the prior sealed row, or a digest anchor
   derived from the exact prior legacy row bytes. The first row of a new log
@@ -34,8 +34,11 @@ anchor of the exact legacy line bytes. This protects the sealed suffix against
 subsequent edits to that prefix, but cannot retroactively prove that historical
 rows were authentic before the anchor was written.
 
-Legacy rows after a sealed row, partial integrity metadata and unsupported
-integrity versions are rejected.
+Version 1 logs retain their original last-legacy-line anchor semantics;
+version 2 uses a rolling digest of every raw legacy row so the complete
+legacy prefix is committed. New appends always use version 2. Legacy rows
+after a sealed row, partial integrity metadata and unsupported integrity
+versions are rejected.
 
 ## Commands
 

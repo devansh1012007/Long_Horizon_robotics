@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Iterable
 
 
-INTEGRITY_VERSION = 1
+INTEGRITY_VERSION = 2
+_SUPPORTED_INTEGRITY_VERSIONS = {1, 2}
 GENESIS_HASH = "0" * 64
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _INTEGRITY_FIELDS = {
@@ -203,6 +204,10 @@ def _legacy_anchor(raw_line: bytes, previous_hash: str) -> str:
         + raw_line
     ).hexdigest()
 
+def _legacy_anchor_v1(raw_line: bytes) -> str:
+    """Reproduce the original M7 v1 anchor for backwards compatibility."""
+    return hashlib.sha256(b"recovergraph-legacy-jsonl-v1:" + raw_line).hexdigest()
+
 
 def _invalid_report(
     *,
@@ -287,6 +292,7 @@ def _verify_data(
     previous_hash = GENESIS_HASH
     sealed_entries = 0
     legacy_entries = 0
+    last_legacy_raw: bytes | None = None
     sealed_started = False
 
     for line_number, raw_line in enumerate(raw_lines, start=1):
@@ -326,6 +332,7 @@ def _verify_data(
                     error="legacy unsealed rows may not follow sealed rows",
                 )
             legacy_entries += 1
+            last_legacy_raw = raw_line
             previous_hash = _legacy_anchor(raw_line, previous_hash)
             continue
 
@@ -342,7 +349,7 @@ def _verify_data(
         sequence = record.get("integrity_sequence")
         claimed_previous = record.get("previous_hash")
         claimed_entry_hash = record.get("entry_hash")
-        if isinstance(version, bool) or not isinstance(version, int) or version != INTEGRITY_VERSION:
+        if isinstance(version, bool) or not isinstance(version, int) or version not in _SUPPORTED_INTEGRITY_VERSIONS:
             return _invalid_report(
                 line_count=line_number - 1,
                 sealed_entries=sealed_entries,
@@ -360,8 +367,22 @@ def _verify_data(
                 line_number=line_number,
                 error="integrity sequence does not match physical ledger row",
             )
+        expected_previous = previous_hash
+        if sealed_entries == 0 and legacy_entries and version == 1:
+            # M7 draft v1 sealed only the final legacy line. Continue to read
+            # those files, while v2 commits to the rolling digest of all rows.
+            if last_legacy_raw is None:
+                return _invalid_report(
+                    line_count=line_number - 1,
+                    sealed_entries=sealed_entries,
+                    legacy_entries=legacy_entries,
+                    chain_tip=previous_hash,
+                    line_number=line_number,
+                    error="legacy prefix is missing its final raw row",
+                )
+            expected_previous = _legacy_anchor_v1(last_legacy_raw)
         if not isinstance(claimed_previous, str) or not hmac.compare_digest(
-            claimed_previous, previous_hash
+            claimed_previous, expected_previous
         ):
             return _invalid_report(
                 line_count=line_number - 1,

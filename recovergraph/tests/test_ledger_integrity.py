@@ -1,6 +1,7 @@
 """Tamper-evident JSONL ledger and read-only replay tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -44,6 +45,8 @@ def test_new_jsonl_entries_are_hash_linked_and_round_trip(tmp_path):
     assert report.legacy_entries == 0
 
     rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows[0]["integrity_version"] == 2
+    assert rows[1]["integrity_version"] == 2
     assert rows[0]["integrity_sequence"] == 1
     assert rows[1]["integrity_sequence"] == 2
     assert rows[1]["previous_hash"] == rows[0]["entry_hash"]
@@ -280,3 +283,43 @@ def test_sealed_suffix_anchors_entire_multi_row_legacy_prefix(tmp_path):
     report = verify_jsonl(path)
     assert report.status == "invalid"
     assert "previous_hash" in report.error
+
+
+
+def test_original_m7_v1_mixed_legacy_ledger_remains_readable(tmp_path):
+    path = tmp_path / "m7-v1-legacy.jsonl"
+    legacy_row = make_entry("legacy-v1").to_json().encode("utf-8") + b"\n"
+    old_anchor = hashlib.sha256(
+        b"recovergraph-legacy-jsonl-v1:" + legacy_row
+    ).hexdigest()
+
+    payload = make_entry("sealed-v1").to_dict()
+    payload.update({
+        "integrity_version": 1,
+        "integrity_sequence": 2,
+        "previous_hash": old_anchor,
+    })
+    entry_hash = hashlib.sha256(json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+    sealed_row = json.dumps(
+        {**payload, "entry_hash": entry_hash},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8") + b"\n"
+    path.write_bytes(legacy_row + sealed_row)
+
+    report = verify_jsonl(path)
+    assert report.status == "legacy_unsealed"
+    assert report.sealed_entries == 1
+    assert report.legacy_entries == 1
+    assert [entry.step_id for entry in ExecutionLedger.load_jsonl(path).entries] == [
+        "legacy-v1",
+        "sealed-v1",
+    ]
