@@ -58,7 +58,8 @@ SWEEP_COLLISION_URDF = """
     <collision><geometry><sphere radius="0.04"/></geometry></collision>
   </link>
   <link name="link2">
-    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+    <collision><origin xyz="-0.3 0 0"/>
+      <geometry><sphere radius="0.04"/></geometry></collision>
   </link>
   <link name="tool">
     <collision><geometry><sphere radius="0.04"/></geometry></collision>
@@ -70,7 +71,7 @@ SWEEP_COLLISION_URDF = """
   </joint>
   <joint name="j2" type="revolute">
     <parent link="link1"/><child link="link2"/>
-    <origin xyz="-0.3 0 0"/><axis xyz="0 0 1"/>
+    <axis xyz="0 0 1"/>
     <limit lower="-2" upper="2" effort="1" velocity="10"/>
   </joint>
   <joint name="tool_fixed" type="fixed">
@@ -289,7 +290,7 @@ class TestArticulatedSafetySupervisor:
         trajectory = JointTrajectory(
             ["j1", "j2"],
             [0.0, 1.0],
-            [[-np.pi / 2.0, 0.0], [np.pi / 2.0, 0.0]],
+            [[0.0, np.pi / 2.0], [0.0, -np.pi / 2.0]],
         )
         supervisor = ArticulatedSafetySupervisor(
             sweep_collision_profile(),
