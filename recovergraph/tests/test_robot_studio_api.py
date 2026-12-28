@@ -1410,6 +1410,140 @@ class TestVerifiedManipulationTasks:
         assert restored_dependent.json()["violated_invariants"] == []
         assert len(adapter.commands) == 2, "revalidation must never replay either trajectory"
 
+    def test_preflight_invariant_loss_stales_descendants_without_starting_motion(self, tmp_path):
+        red_inside_before = FakeVerifiedTrack(0.10, track_id="red-0")
+        red_inside_after = FakeVerifiedTrack(0.10, track_id="red-0")
+        red_outside = FakeVerifiedTrack(0.10, track_id="red-0")
+        red_outside.position = (0.40, 0.0, 0.10)
+        red_restored = FakeVerifiedTrack(0.10, track_id="red-0")
+        bin_track = FakeVerifiedTrack(0.10, track_id="bin-0")
+        bin_track.class_name = "bin"
+        bin_track.dimensions = (0.20, 0.20, 0.20)
+        blue_track = FakeVerifiedTrack(0.10, track_id="blue-0")
+        blue_track.class_name = "blue_cube"
+        blue_track.position = (0.30, 0.0, 0.10)
+
+        def observation(record_id, tracks):
+            result = FakePersistedObservation(z=0.10, record_id=record_id)
+            result.tracks = tracks
+            result.detections = [
+                SimpleNamespace(
+                    object_id=track.track_id,
+                    position=track.position,
+                    dimensions=track.dimensions,
+                )
+                for track in tracks
+            ]
+            return result
+
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            observation("obs-place-before", [red_inside_before, bin_track]),
+            observation("obs-place-after", [red_inside_after, bin_track]),
+            observation("obs-preflight-broken", [red_outside, bin_track, blue_track]),
+            observation("obs-preflight-restored", [red_restored, bin_track, blue_track]),
+        ], tmp_path)
+        adapter.gripper_state = "closed"
+        payload = {
+            "task_graph": {
+                "task_id": "preserve-bin-object",
+                "goal": "Keep red in bin before moving blue",
+                "subgoals": [
+                    {
+                        "id": "place-red",
+                        "skill": "place",
+                        "args": {"obj": "red_cube"},
+                        "pre": ["holding(red_cube)"],
+                        "eff": ["in(red_cube,bin)", "gripper_empty"],
+                    },
+                    {
+                        "id": "move-blue",
+                        "skill": "move",
+                        "args": {"obj": "blue_cube"},
+                        "pre": ["in(red_cube,bin)", "gripper_empty"],
+                        "eff": ["pose(blue_cube)"],
+                    },
+                ],
+                "depends_on": [
+                    ["place-red", "move-blue", ["in(red_cube,bin)", "gripper_empty"]]
+                ],
+                "invariants": ["in(red_cube,bin) must hold until end"],
+            },
+            "step_plans": {
+                "place-red": {
+                    "skill": "place",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.0], [0.05]],
+                    },
+                    "gripper_command": {"open": True},
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.10, 0.0, 0.10, 0.0],
+                    },
+                },
+                "move-blue": {
+                    "skill": "move",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.05], [0.10]],
+                    },
+                    "expected_effect": {
+                        "object_id": "blue-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.30, 0.0, 0.10, 0.0],
+                    },
+                },
+            },
+        }
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+
+        placed = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/place-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert placed.status_code == 200, placed.text
+        assert placed.json()["steps"][0]["status"] == "verified"
+
+        blocked = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/move-blue/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert blocked.status_code == 200, blocked.text
+        steps = {step["step_id"]: step for step in blocked.json()["steps"]}
+        assert steps["place-red"]["status"] == "recovery_required"
+        assert steps["move-blue"]["status"] == "stale"
+        assert blocked.json()["violated_invariants"] == [
+            "in(red_cube,bin) must hold until end"
+        ]
+        assert len(adapter.commands) == 1, "broken invariant must block the next trajectory"
+        assert len(adapter.gripper_commands) == 1
+
+        restored_source = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/place-red/revalidate",
+            headers=headers(),
+        )
+        assert restored_source.status_code == 200, restored_source.text
+        assert restored_source.json()["steps"][0]["status"] == "verified"
+        restored_dependent = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/move-blue/revalidate",
+            headers=headers(),
+        )
+        assert restored_dependent.status_code == 200, restored_dependent.text
+        assert restored_dependent.json()["status"] == "completed"
+        assert restored_dependent.json()["violated_invariants"] == []
+        assert len(adapter.commands) == 1, "no trajectory may replay during invariant revalidation"
+
     def test_malformed_task_plan_types_return_422_without_motion(self, tmp_path):
         client, adapter, _, _ = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
