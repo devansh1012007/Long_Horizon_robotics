@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -30,6 +31,19 @@ from rg_runtime.local.runtime import RuntimeInterlockError, RuntimeStateError
 
 class ManipulationTaskError(ValueError):
     """A task, step, lease state or execution transition is invalid."""
+
+
+def _profile_gripper_width(value, spec, *, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ManipulationTaskError(f"{label} must be a numeric width")
+    width = float(value)
+    if (
+        not math.isfinite(width)
+        or spec is None
+        or not spec.min_width <= width <= spec.max_width
+    ):
+        raise ManipulationTaskError(f"{label} is invalid or outside profile limits")
+    return width
 
 
 class _CancellationToken:
@@ -239,17 +253,17 @@ class ManipulationTaskManager:
                     raise ManipulationTaskError("gripper_command must specify one boolean open value or one width")
                 gripper_command = GripperCommand(open=gripper_raw["open"])
             elif "width" in gripper_raw:
-                width = float(gripper_raw["width"])
-                if not math.isfinite(width):
-                    raise ManipulationTaskError("gripper command width must be finite")
+                width = _profile_gripper_width(
+                    gripper_raw["width"],
+                    self.runtime.profile.gripper,
+                    label="gripper command width",
+                )
                 gripper_command = GripperCommand(width=width)
             else:
                 raise ManipulationTaskError("gripper_command requires open or width")
             spec = self.runtime.profile.gripper
             if spec is None:
                 raise ManipulationTaskError("robot profile has no configured gripper")
-            if gripper_command.width is not None and not spec.min_width <= gripper_command.width <= spec.max_width:
-                raise ManipulationTaskError("gripper command width is outside the robot profile limits")
         if subgoal.skill == "pick" and object_class:
             if gripper_command is None:
                 raise ManipulationTaskError("pick step requires an explicit gripper close command")
@@ -307,11 +321,11 @@ class ManipulationTaskManager:
             if "open" in definition and isinstance(definition["open"], bool) and "width" not in definition:
                 recovery_gripper_commands[action] = GripperCommand(open=definition["open"])
             elif "width" in definition and "open" not in definition:
-                width = float(definition["width"])
-                if not math.isfinite(width) or self.runtime.profile.gripper is None or not (
-                    self.runtime.profile.gripper.min_width <= width <= self.runtime.profile.gripper.max_width
-                ):
-                    raise ManipulationTaskError("recovery gripper width is invalid or outside profile limits")
+                width = _profile_gripper_width(
+                    definition["width"],
+                    self.runtime.profile.gripper,
+                    label="recovery gripper width",
+                )
                 recovery_gripper_commands[action] = GripperCommand(width=width)
             else:
                 raise ManipulationTaskError("recovery gripper command must specify open or width")
