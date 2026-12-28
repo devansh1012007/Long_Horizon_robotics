@@ -42,8 +42,8 @@ class VendorSdkAdapter(RobotAdapter):
         profile.validate()
         if profile.robot.adapter != self.adapter_name:
             raise ValueError("vendor SDK adapter requires robot.adapter='vendor_sdk'")
-        self._driver.connect(profile)
         try:
+            self._driver.connect(profile)
             capabilities = self._driver.get_capabilities()
             if not isinstance(capabilities, RobotCapabilities):
                 raise AdapterError("vendor driver returned an invalid capability manifest")
