@@ -1,9 +1,9 @@
-"""Minimal URDF ingestion (platform spec §4.4).
+"""URDF ingestion for kinematics and articulated collision checking.
 
-Recovers the joint chain from base frame to tool frame: joint types,
-origins, axes and limits. This parser intentionally reads only the
-kinematic subset required by FK, IK and articulated model generation.
-Unknown topology is rejected rather than guessed.
+Recovers the base-to-tool joint chain, joint limits and per-link collision
+primitives needed by FK, IK, motion safety review and articulated model
+generation. Unknown topology or malformed collision geometry is rejected
+rather than guessed.
 """
 from __future__ import annotations
 
@@ -135,7 +135,12 @@ def _parse_link_collision(
     element: ET.Element,
     index: int,
 ) -> UrdfCollision:
-    origin = element.find("origin")
+    origins = element.findall("origin")
+    if len(origins) > 1:
+        raise UrdfError(
+            f"link {link_name!r} collision {index} has multiple origin elements"
+        )
+    origin = origins[0] if origins else None
     xyz = (0.0, 0.0, 0.0)
     rpy = (0.0, 0.0, 0.0)
     if origin is not None:
@@ -144,11 +149,13 @@ def _parse_link_collision(
         if origin.get("rpy") is not None:
             rpy = _finite_floats(origin.get("rpy", ""), 3)
 
-    geometry = element.find("geometry")
-    if geometry is None:
+    geometries = element.findall("geometry")
+    if len(geometries) != 1:
         raise UrdfError(
-            f"link {link_name!r} collision {index} requires a geometry element"
+            f"link {link_name!r} collision {index} requires exactly one "
+            "geometry element"
         )
+    geometry = geometries[0]
     primitives = list(geometry)
     if len(primitives) != 1 or primitives[0].tag not in {
         "sphere", "cylinder", "box", "mesh"
