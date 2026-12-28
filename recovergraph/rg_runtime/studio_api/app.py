@@ -519,33 +519,35 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         handle = handle_for(robot_id, operator)
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        # Capture before the control lock so a stop racing this request
+        # invalidates it rather than being cleared by task-manager entry.
         cancel_generation = handle.manipulation_manager.stop_generation
-        try:
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="another manipulation step is active")
             require_lease(handle, operator, payload.session_id)
-            # Do not hold handle.lock during a long trajectory. The runtime
-            # serializes motion separately, while the stop route remains able
-            # to reach the adapter and signal cancellation.
-            result = handle.manipulation_manager.execute_step(
+            handle.task_execution_active = True
+        try:
+            return handle.manipulation_manager.execute_step(
                 operator, task_id, step_id,
                 explicit_confirmation=payload.explicit_confirmation,
                 motion_guard=lambda: require_lease(handle, operator, payload.session_id),
                 cancel_generation=cancel_generation,
             )
-            if handle.runtime.state_machine.state.value != "armed":
-                with handle.lock:
-                    if handle.armed_session_id == payload.session_id:
-                        handle.armed_session_id = None
-            return result
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
         except HTTPException:
             raise
         except (RuntimeError, ValueError, TypeError) as exc:
-            if handle.runtime.state_machine.state.value != "armed":
-                with handle.lock:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                handle.task_execution_active = False
+                if handle.runtime.state_machine.state.value != "armed":
                     if handle.armed_session_id == payload.session_id:
                         handle.armed_session_id = None
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/recover")
     def execute_approved_recovery(
@@ -562,30 +564,33 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         if handle.manipulation_manager is None:
             raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
         cancel_generation = handle.manipulation_manager.stop_generation
-        try:
+        with handle.lock:
+            if handle.disconnecting:
+                raise HTTPException(status_code=409, detail="robot disconnect is in progress")
+            if handle.task_execution_active:
+                raise HTTPException(status_code=409, detail="another manipulation step is active")
             require_lease(handle, operator, payload.session_id)
-            result = handle.manipulation_manager.execute_step(
+            handle.task_execution_active = True
+        try:
+            return handle.manipulation_manager.execute_step(
                 operator, task_id, step_id,
                 explicit_confirmation=payload.explicit_confirmation,
                 recovery_action=payload.action,
                 motion_guard=lambda: require_lease(handle, operator, payload.session_id),
                 cancel_generation=cancel_generation,
             )
-            if handle.runtime.state_machine.state.value != "armed":
-                with handle.lock:
-                    if handle.armed_session_id == payload.session_id:
-                        handle.armed_session_id = None
-            return result
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
         except HTTPException:
             raise
         except (RuntimeError, ValueError, TypeError) as exc:
-            if handle.runtime.state_machine.state.value != "armed":
-                with handle.lock:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with handle.lock:
+                handle.task_execution_active = False
+                if handle.runtime.state_machine.state.value != "armed":
                     if handle.armed_session_id == payload.session_id:
                         handle.armed_session_id = None
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/revalidate")
     def revalidate_manipulation_step(
