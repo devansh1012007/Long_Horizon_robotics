@@ -137,6 +137,8 @@ Implemented on `phase/m5-verified-manipulation`; stacked on M4 PR #15. Full CI p
 - [x] Failed effects are diagnosed, affected task graph state is marked stale, and a recovery proposal is recorded. No automatic retries or generated recovery motions are performed.
 - [x] Recovery motion requires a proposed action, a separately operator-authored trajectory, the current lease and another explicit confirmation. Revalidation uses a fresh persisted observation and no motion.
 - [x] Added a stop-generation cancellation token, serialized runtime execution lock and per-segment lease revalidation. Software stop remains out-of-band; Connect and lease acquisition are blocked during adapter teardown.
+- [x] Exposed post-step task invariant failures at the top level of each step outcome and task failure record, in addition to the camera verification detail.
+- [x] Updated Robot Studio's Tasks workspace to render broken invariants and clearly explain that dependent steps are stale pending reobservation/revalidation.
 - [x] Added simulation/API tests for successful pick plus gripper close, failed effect/no auto-retry, stale and low-confidence observations, class mismatch, release-state verification, explicit confirmation, lease requirement, missing ledger, missing gripper capability, concurrent jog/task stop, occluded pre-lift target, invariant geometry/producer binding and later-step invariant breakage.
 - [x] Added a task plan submission body cap of 1 MiB; other gateway mutations retain their 64 KiB cap.
 - [x] Updated [Robot Studio operations/safety guide](apps/robot-studio/README.md) with ledger bootstrap and M5 boundaries.
