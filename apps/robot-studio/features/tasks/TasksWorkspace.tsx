@@ -448,6 +448,29 @@ export function TasksWorkspace({
                   </div>
                   <span className={`rounded-full border px-2 py-1 text-[9px] font-semibold uppercase ${statusTone(task.status)}`}>{task.status.replaceAll("_", " ")}</span>
                 </div>
+                {task.invariants.length > 0 && (
+                  <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+                    <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      <ShieldCheck className="h-3.5 w-3.5 text-cyan-300" />
+                      Task invariants
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {task.invariants.map((invariant) => {
+                        const active = task.active_invariants.includes(invariant);
+                        return (
+                          <span
+                            key={invariant}
+                            className={active
+                              ? "rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9px] text-emerald-200"
+                              : "rounded-full border border-slate-700 bg-slate-900 px-2 py-1 text-[9px] text-slate-400"}
+                          >
+                            {active ? "ACTIVE · " : "PENDING · "}{invariant}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="mt-3 space-y-2">
                   {task.steps.map((step) => (
                     <StepCard
