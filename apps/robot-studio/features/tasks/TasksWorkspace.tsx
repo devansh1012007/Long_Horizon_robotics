@@ -401,6 +401,12 @@ export function TasksWorkspace({
               </div>
             ))}
           </div>
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-800 pt-3 text-[10px]">
+            <span className="text-slate-500">Gripper capability</span>
+            <span className={gripperAvailable ? "text-emerald-300" : "text-slate-500"}>
+              {gripperAvailable ? "Available" : "Not configured · pick/place disabled"}
+            </span>
+          </div>
           {!leaseSession && (
             <button
               type="button"
