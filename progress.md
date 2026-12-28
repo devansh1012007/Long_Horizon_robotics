@@ -303,3 +303,27 @@ Active on \`phase/m8-signed-ledger-checkpoints\`, based on M7 merge commit
   and public key together can defeat this trust model. Key custody and external
   retention remain operator responsibilities.
 - M8 does not alter motion control, robot adapters or physical safety claims.
+
+
+## Milestone 9 — crash-safe manipulation task persistence
+
+Active on \`phase/m9-crash-safe-task-persistence\`, based on M8 merge commit
+\`8bebc3115b71d0c9a5e8f722d70ec6f8cf9761c8\`.
+
+- [x] Add per-robot SQLite task snapshots and append-only transition events.
+- [x] Commit each task snapshot and its event in one FULL-synchronous WAL transaction.
+- [x] Use monotonically increasing task revisions and compare-and-swap updates.
+- [x] Persist task definitions, plans, step attempts/outcomes, invariants and task status.
+- [x] Restore definitions after restart without invoking robot adapters or issuing motion.
+- [x] Reconcile in-flight steps as \`recovery_required\` and prior verified effects as \`stale\`.
+- [x] Keep pending steps behind fresh precondition, lease, safety and explicit-confirmation gates.
+- [x] Add an authenticated, tenant-scoped task history endpoint.
+- [ ] Run M9 tests and full push/PR/container CI on the current head.
+- [ ] Exercise repeated process interruptions and task-store I/O failures.
+
+### M9 safety boundary
+
+- Task restoration never resumes a trajectory or resubmits a command ID.
+- SQLite is operational task state, not a signed forensic audit log.
+- M7 remains authoritative for command/effect evidence; M8 signed checkpoints can externally anchor its chain tip.
+- A profile fingerprint change archives the old task rather than attaching it to the current runtime.

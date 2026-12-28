@@ -27,6 +27,7 @@ from rg_runtime.safety.articulated_supervisor import SceneSnapshot
 from rg_runtime.sessions.lease import LeaseError
 
 from .registry import RobotStudioHandle, RobotStudioRegistry
+from rg_runtime.orchestration.task_store import TaskStoreError
 
 
 class LeaseRequest(BaseModel):
@@ -568,6 +569,8 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
         try:
             return handle.manipulation_manager.create_task(
                 operator, payload.task_graph, payload.step_plans)
+        except TaskStoreError as exc:
+            raise HTTPException(status_code=503, detail="task state storage is unavailable") from exc
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -587,6 +590,30 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
             return handle.manipulation_manager.get_task(operator, task_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+
+
+    @app.get("/api/v1/robots/{robot_id}/tasks/{task_id}/history")
+    def manipulation_task_history(
+        robot_id: str,
+        task_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        if handle.manipulation_manager is None:
+            raise HTTPException(status_code=503, detail="manipulation task manager is unavailable")
+        try:
+            return {
+                "task_id": task_id,
+                "events": handle.manipulation_manager.get_task_history(operator, task_id),
+                "durable": handle.manipulation_manager.task_store is not None,
+            }
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task is not available to this operator") from exc
+        except TaskStoreError as exc:
+            raise HTTPException(status_code=503, detail="task history storage is unavailable") from exc
 
     @app.post("/api/v1/robots/{robot_id}/tasks/{task_id}/steps/{step_id}/execute")
     def execute_manipulation_step(
