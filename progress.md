@@ -158,6 +158,7 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added a vendor SDK adapter contract and normalization layer. Proprietary vendor drivers must implement the narrow driver interface; no specific vendor SDK or physical arm is claimed tested.
 - [x] Added a compatibility report that checks profile validity, the trusted loaded URDF chain, joint order and limits, adapter identity/capabilities, measured feedback, gripper support and physical e-stop availability.
 - [x] Bound compatibility-report environments to adapter type: `ros2` and `vendor_sdk` remain hardware-only, `kinematic_sim` remains simulation-only, and the ESP32 adapter may explicitly use `esp32_protocol_simulation`; unknown or downgraded environment labels now block readiness.
+- [x] Restricted the ESP32 `esp32_protocol_simulation` label to the exact in-memory `PipeTransport`; serial and TCP transports are rejected if a caller tries to label them as simulation. Added a serial-constructor regression test.
 - [x] Added tests proving physical ESP32/ROS 2 profiles cannot be relabelled as simulation to bypass measured-feedback/e-stop requirements.
 - [x] Hardened the compatibility report to return explicit blockers for malformed adapter identifiers rather than raising during environment-policy lookup; added coverage for an unhashable adapter field.
 - [x] Added JSON/YAML profile round-trip, import validation and read-only export in Robot Studio. Imported content is dry-run validation only; it does not replace the active runtime profile or commission hardware.
