@@ -530,7 +530,11 @@ class ManipulationTaskManager:
             for sid, subgoal in graph.subgoals.items():
                 if predicate not in subgoal.eff:
                     continue
-                expected = plans_data[sid].get("expected_effect", {})
+                plan_data = plans_data[sid]
+                expected = (
+                    plan_data.get("expected_effect", {})
+                    if isinstance(plan_data, dict) else None
+                )
                 expected_predicate = (
                     expected.get("predicate") if isinstance(expected, dict) else None
                 )
@@ -546,7 +550,11 @@ class ManipulationTaskManager:
                 if head == "gripper_empty" and (
                     subgoal.skill != "place"
                     or expected_predicate != "object_at_pose"
-                    or plans_data[sid].get("gripper_command", {}).get("open") is not True
+                    or not isinstance(
+                        plan_data.get("gripper_command") if isinstance(plan_data, dict) else None,
+                        dict,
+                    )
+                    or plan_data["gripper_command"].get("open") is not True
                 ):
                     continue
                 producers.append(sid)
