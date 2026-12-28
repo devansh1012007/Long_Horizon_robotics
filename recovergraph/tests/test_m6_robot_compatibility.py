@@ -36,6 +36,7 @@ from rg_robot.interfaces.robot_adapter import (
 )
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
+from rg_robot.trajectory.joint_trajectory import JointTrajectory, TrajectoryError
 from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError
 
 
@@ -317,6 +318,57 @@ class TestProfileInterchangeAndValidation:
         data["communication"]["joint_state_topic"] = "joint_states"
         with pytest.raises(RobotProfileError):
             RobotProfile.from_dict(data)
+
+
+class TestJointTrajectoryInputValidation:
+    @pytest.mark.parametrize(
+        ("times", "positions"),
+        [
+            ([False, 1.0], [[0.0], [0.1]]),
+            (["0.0", "1.0"], [[0.0], [0.1]]),
+            ([0.0, 1.0], [[0.0], [True]]),
+            ([0.0, 1.0], [[0.0], ["0.1"]]),
+        ],
+    )
+    def test_trajectory_rejects_boolean_and_string_time_or_position_values(
+        self, times, positions
+    ):
+        with pytest.raises(TrajectoryError, match="real numeric values"):
+            JointTrajectory(["joint_1"], times, positions)
+
+    def test_trajectory_rejects_boolean_or_misshaped_velocity_arrays(self):
+        with pytest.raises(TrajectoryError, match="real numeric values"):
+            JointTrajectory(
+                ["joint_1"],
+                [0.0, 1.0],
+                [[0.0], [0.1]],
+                velocities=[[0.0], [True]],
+            )
+        with pytest.raises(TrajectoryError, match="match the positions shape"):
+            JointTrajectory(
+                ["joint_1"],
+                [0.0, 1.0],
+                [[0.0], [0.1]],
+                velocities=[[0.0]],
+            )
+
+    @pytest.mark.parametrize(
+        ("times", "message"),
+        [
+            ([-0.1, 1.0], "non-negative"),
+            ([0.0, 0.0], "strictly increasing"),
+            ([0.0, -1.0], "non-negative"),
+        ],
+    )
+    def test_trajectory_rejects_negative_or_non_increasing_times(self, times, message):
+        with pytest.raises(TrajectoryError, match=message):
+            JointTrajectory(["joint_1"], times, [[0.0], [0.1]])
+
+    def test_trajectory_rejects_duplicate_or_empty_joint_names(self):
+        with pytest.raises(TrajectoryError, match="unique, non-empty strings"):
+            JointTrajectory(["joint_1", "joint_1"], [0.0], [[0.0, 0.0]])
+        with pytest.raises(TrajectoryError, match="unique, non-empty strings"):
+            JointTrajectory([""], [0.0], [[0.0]])
 
 
 class TestCapabilityManifestValidation:
