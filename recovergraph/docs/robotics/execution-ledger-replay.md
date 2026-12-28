@@ -36,11 +36,9 @@ integrity versions are rejected.
 
 ## Commands
 
-\`\`\`bash
-recovergraph-ledger verify path/to/execution.jsonl
-recovergraph-ledger replay path/to/execution.jsonl
-recovergraph-ledger replay path/to/execution.jsonl --execution-id EXECUTION_ID
-\`\`\`
+    recovergraph-ledger verify path/to/execution.jsonl
+    recovergraph-ledger replay path/to/execution.jsonl
+    recovergraph-ledger replay path/to/execution.jsonl --execution-id EXECUTION_ID
 
 - verify reads the file and prints a structured verification report.
 - replay prints matching events in ledger order. It does not load a robot

@@ -210,10 +210,8 @@ Milestone 4 (Robot Studio frontend and visual viewer), Milestone 5
 Newly appended runtime JSONL records use a SHA-256 hash chain. Verify a ledger
 without opening a robot adapter or issuing commands:
 
-\`\`\`bash
-recovergraph-ledger verify recovergraph-execution.jsonl
-recovergraph-ledger replay recovergraph-execution.jsonl --execution-id EXECUTION_ID
-\`\`\`
+    recovergraph-ledger verify recovergraph-execution.jsonl
+    recovergraph-ledger replay recovergraph-execution.jsonl --execution-id EXECUTION_ID
 
 Replay is a chronological, read-only inspection of recorded events. It does
 not re-run trajectories or connect to hardware. Exit code 0 means the file is
