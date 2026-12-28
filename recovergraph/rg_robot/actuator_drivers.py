@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from numbers import Real
 from typing import Protocol
 
 from .profiles.robot_profile import ActuatorSpec, RobotProfile
@@ -51,23 +52,30 @@ class ActuatorOutputMapper(Protocol):
     ) -> ActuatorSignal: ...
 
 
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ActuatorMappingError(f"{label} must be a finite numeric value")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ActuatorMappingError(f"{label} must be finite")
+    return number
+
+
 def _validate_target(
     actuator: ActuatorSpec,
     position_rad: float,
     velocity_rad_s: float | None,
 ) -> tuple[float, float | None]:
-    position = float(position_rad)
-    if not math.isfinite(position):
-        raise ActuatorMappingError(f"{actuator.joint}: target position must be finite")
+    position = _finite_number(position_rad, f"{actuator.joint}: target position")
     if not actuator.min_position <= position <= actuator.max_position:
         raise ActuatorMappingError(
             f"{actuator.joint}: {position:.6f} rad is outside commissioned limits "
             f"[{actuator.min_position:.6f}, {actuator.max_position:.6f}]")
     velocity = None
     if velocity_rad_s is not None:
-        velocity = float(velocity_rad_s)
-        if not math.isfinite(velocity):
-            raise ActuatorMappingError(f"{actuator.joint}: target velocity must be finite")
+        velocity = _finite_number(
+            velocity_rad_s, f"{actuator.joint}: target velocity"
+        )
         if abs(velocity) <= 0:
             raise ActuatorMappingError(f"{actuator.joint}: target velocity must be non-zero")
         if actuator.max_velocity is not None and abs(velocity) > actuator.max_velocity + 1e-9:
@@ -86,12 +94,9 @@ class ServoPwmMapper:
     actuator_type: str = "servo_pwm"
 
     def __post_init__(self):
-        if (
-            not math.isfinite(self.pulse_min_us)
-            or not math.isfinite(self.pulse_max_us)
-            or self.pulse_min_us <= 0
-            or self.pulse_max_us <= self.pulse_min_us
-        ):
+        minimum = _finite_number(self.pulse_min_us, "pulse_min_us")
+        maximum = _finite_number(self.pulse_max_us, "pulse_max_us")
+        if minimum <= 0 or maximum <= minimum:
             raise ActuatorMappingError("PWM calibration requires 0 < pulse_min_us < pulse_max_us")
 
     def encode(self, actuator, position_rad, velocity_rad_s=None) -> ActuatorSignal:
