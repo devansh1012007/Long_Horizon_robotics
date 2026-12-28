@@ -242,9 +242,9 @@ class TestKinematics:
 
     def test_incomplete_collision_geometry_is_reported(self):
         source = COLLISION_URDF.replace(
-            '<collision name="tool-sphere"><geometry>'
-            '<sphere radius="0.05"/>'
-            '</geometry></collision>',
+            '    <collision name="tool-sphere"><geometry>\\n'
+            '      <sphere radius="0.05"/>\\n'
+            '    </geometry></collision>\\n',
             "",
         )
         result = inspect_self_collision(
