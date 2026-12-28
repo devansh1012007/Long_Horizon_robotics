@@ -1142,7 +1142,7 @@ class TestVerifiedManipulationTasks:
         assert "holding(red_cube)" not in current_facts
 
     def test_invariant_requires_a_matching_verified_subgoal_effect(self, tmp_path):
-        client, _, _, _ = make_manipulation_fixture([
+        client, _adapter, registry, _session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.09, record_id="obs-invariant"),
         ], tmp_path)
         payload = {
@@ -1183,7 +1183,13 @@ class TestVerifiedManipulationTasks:
         )
         assert created.status_code == 200, created.text
         task_id = created.json()["task_id"]
-        run = registry_run = _.get("ignored") if False else None
+        run = registry.get(
+            "studio-test-arm", "operator-a"
+        ).manipulation_manager._runs[task_id]
+        assert run.invariant_sources == {
+            "in(red_cube,bin) must hold until end": "place-red"
+        }
+        assert run.active_invariants == set()
 
         unsupported = {
             **payload,
