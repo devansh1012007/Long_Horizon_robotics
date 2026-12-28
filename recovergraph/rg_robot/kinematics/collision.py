@@ -1,4 +1,4 @@
-"""Conservative self-collision checks for URDF link collision primitives.
+"""Conservative self- and scene-collision checks for URDF link geometry.
 
 URDF spheres, cylinders and boxes are represented by enclosing spheres. This
 is deliberately conservative: it may reject a safe path, but it must not
