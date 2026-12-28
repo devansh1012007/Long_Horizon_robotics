@@ -339,7 +339,8 @@ class TestEsp32AdapterEndToEnd:
             targets = {joint: 0.0 for joint in profile.joint_order}
             with pytest.raises(CommandRejectedError, match="real numeric value"):
                 adapter.move_to_joint_positions(targets, True)
-            assert device.positions == []
+            assert device.positions == pytest.approx([0.0] * len(profile.joint_order))
+            assert device.command_log == []
         finally:
             adapter.disconnect()
             device.stop()
