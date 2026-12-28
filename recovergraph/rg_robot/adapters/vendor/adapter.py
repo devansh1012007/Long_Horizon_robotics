@@ -24,6 +24,15 @@ from ...profiles.robot_profile import RobotProfile
 from .driver import VendorSdkDriver
 
 
+def _finite_real(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise AdapterError(f"{label} must be a real numeric value")
+    number = float(value)
+    if not math.isfinite(number):
+        raise AdapterError(f"{label} must be finite")
+    return number
+
+
 class VendorSdkAdapter(RobotAdapter):
     """Enforce the same RecoverGraph contract around a vendor SDK driver."""
 
@@ -103,8 +112,15 @@ class VendorSdkAdapter(RobotAdapter):
     def get_robot_state(self) -> RobotState:
         profile, capabilities = self._require_connected()
         state = self._driver.get_robot_state()
-        if not isinstance(state, RobotState) or not state.connected:
+        if not isinstance(state, RobotState) or type(state.connected) is not bool or not state.connected:
             raise AdapterError("vendor driver did not report a connected RobotState")
+        if type(state.fault_active) is not bool or type(state.emergency_stop) is not bool:
+            raise AdapterError("vendor robot fault and emergency-stop flags must be booleans")
+        if state.fault_reason is not None and not isinstance(state.fault_reason, str):
+            raise AdapterError("vendor fault_reason must be a string or None")
+        state_timestamp = _finite_real(state.timestamp, "vendor RobotState timestamp")
+        if state_timestamp <= 0:
+            raise AdapterError("vendor RobotState timestamp must be positive")
         by_name: dict[str, JointReading] = {}
         for reading in state.joints:
             if reading.name in by_name:
@@ -124,16 +140,9 @@ class VendorSdkAdapter(RobotAdapter):
                 raw_value = getattr(gripper, field_name)
                 if raw_value is None:
                     continue
-                try:
-                    width = float(raw_value)
-                except (TypeError, ValueError) as exc:
-                    raise AdapterError(
-                        f"vendor gripper {field_name} must be a finite width"
-                    ) from exc
-                if not math.isfinite(width):
-                    raise AdapterError(
-                        f"vendor gripper {field_name} must be finite"
-                    )
+                width = _finite_real(
+                    raw_value, f"vendor gripper {field_name}"
+                )
                 if profile.gripper is not None and not (
                     profile.gripper.min_width <= width <= profile.gripper.max_width
                 ):
@@ -141,28 +150,37 @@ class VendorSdkAdapter(RobotAdapter):
                         f"vendor gripper {field_name} is outside profile width limits"
                     )
             if gripper.measured_force is not None:
-                try:
-                    force = float(gripper.measured_force)
-                except (TypeError, ValueError) as exc:
-                    raise AdapterError(
-                        "vendor gripper measured_force must be finite and non-negative"
-                    ) from exc
-                if not math.isfinite(force) or force < 0:
+                force = _finite_real(
+                    gripper.measured_force, "vendor gripper measured_force"
+                )
+                if force < 0:
                     raise AdapterError(
                         "vendor gripper measured_force must be finite and non-negative"
                     )
         for reading in ordered:
+            if type(reading.fault) is not bool:
+                raise AdapterError(
+                    f"vendor joint fault flag for {reading.name!r} must be a boolean"
+                )
             if capabilities.joint_feedback:
-                if reading.measured is None or not math.isfinite(float(reading.measured)):
+                if reading.measured is None:
                     raise AdapterError(
-                        f"vendor declares joint feedback but {reading.name!r} has no finite measurement")
+                        f"vendor declares joint feedback but {reading.name!r} has no measurement"
+                    )
+                _finite_real(
+                    reading.measured, f"vendor measured joint {reading.name!r}"
+                )
             elif reading.measured is not None:
                 raise AdapterError(
                     f"vendor exposed measured {reading.name!r} without declaring joint_feedback")
-            if reading.commanded is not None and not math.isfinite(float(reading.commanded)):
-                raise AdapterError(f"vendor commanded state for {reading.name!r} is non-finite")
-            if reading.velocity is not None and not math.isfinite(float(reading.velocity)):
-                raise AdapterError(f"vendor velocity for {reading.name!r} is non-finite")
+            if reading.commanded is not None:
+                _finite_real(
+                    reading.commanded, f"vendor commanded joint {reading.name!r}"
+                )
+            if reading.velocity is not None:
+                _finite_real(
+                    reading.velocity, f"vendor joint velocity {reading.name!r}"
+                )
         return RobotState(
             connected=True,
             fault_active=state.fault_active,
@@ -170,13 +188,15 @@ class VendorSdkAdapter(RobotAdapter):
             emergency_stop=state.emergency_stop,
             joints=ordered,
             gripper=gripper,
-            timestamp=float(state.timestamp),
+            timestamp=state_timestamp,
         )
 
     def move_to_joint_positions(self, positions: dict, duration_s: float) -> CommandAck:
         profile, capabilities = self._require_connected()
         capabilities.require("joint_control")
         positions_match_profile(positions, profile.joint_order)
+        if isinstance(duration_s, bool) or not isinstance(duration_s, Real):
+            raise CommandRejectedError("duration_s must be a real numeric value")
         duration = float(duration_s)
         if not math.isfinite(duration) or duration <= 0:
             raise CommandRejectedError("duration_s must be finite and positive")
