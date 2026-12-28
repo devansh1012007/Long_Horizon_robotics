@@ -41,8 +41,8 @@ class UrdfCollision:
     def bounding_radius(self) -> float | None:
         """Conservative origin-centred sphere radius for supported primitives.
 
-        Boxes and cylinders are enclosed by a sphere. Mesh dimensions cannot
-        be inferred from their URDF scale alone and therefore return None.
+        Boxes and cylinders are enclosed by a sphere. A mesh has a bound only
+        when its local asset was resolved and validated during URDF parsing.
         """
         if self.geometry_type == "sphere":
             return self.dimensions[0]
