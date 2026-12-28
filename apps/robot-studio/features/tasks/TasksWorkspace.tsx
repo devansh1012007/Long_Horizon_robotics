@@ -109,6 +109,7 @@ function examplePlan(robot: RobotDetail): string {
 function StepCard({
   step,
   canExecute,
+  gripperAvailable,
   busy,
   onReview,
   onRevalidate,
@@ -116,6 +117,7 @@ function StepCard({
 }: {
   step: ManipulationTaskStep;
   canExecute: boolean;
+  gripperAvailable: boolean;
   busy: boolean;
   onReview: () => void;
   onRevalidate: () => void;
@@ -127,6 +129,8 @@ function StepCard({
   const diagnosis = step.last_outcome?.diagnosis;
   const canRevalidate = step.status === "stale" || step.status === "recovery_required";
   const runnableRecovery = step.recovery_options.filter((action) => proposed.includes(action));
+  const needsGripper = step.skill === "pick" || step.skill === "place";
+  const stepCanExecute = canExecute && (!needsGripper || gripperAvailable);
 
   return (
     <article className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
@@ -153,7 +157,7 @@ function StepCard({
           <button
             type="button"
             onClick={onReview}
-            disabled={!canExecute || busy}
+            disabled={!stepCanExecute || busy}
             className="inline-flex items-center gap-2 rounded-md bg-cyan-400 px-3 py-2 text-[11px] font-semibold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Play className="h-3.5 w-3.5" /> Review step
@@ -215,7 +219,7 @@ function StepCard({
               key={action}
               type="button"
               onClick={() => onRecoverReview(action)}
-              disabled={!canExecute || busy}
+              disabled={!stepCanExecute || busy}
               className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/15 disabled:opacity-40"
             >
               Review recovery: {action}
@@ -250,13 +254,12 @@ export function TasksWorkspace({
   const robotId = robot.robot.id;
 
   const canExecute = connected && Boolean(leaseSession) && calibrationActive
-    && cameraAvailable && gripperAvailable;
+    && cameraAvailable;
   const prerequisites: Array<[string, boolean]> = [
     ["Local robot connected", connected],
     ["Active operator control lease", Boolean(leaseSession)],
     ["Approved calibration loaded by runtime", calibrationActive],
     ["Fresh camera preview available", cameraAvailable],
-    ["Profile gripper + adapter capability", gripperAvailable],
   ];
 
   const refresh = useCallback(async (quiet = false) => {
@@ -480,6 +483,7 @@ export function TasksWorkspace({
                       key={step.step_id}
                       step={step}
                       canExecute={canExecute}
+                      gripperAvailable={gripperAvailable}
                       busy={busy}
                       onReview={() => setConfirmation({ kind: "execute", taskId: task.task_id, stepId: step.step_id })}
                       onRevalidate={() => void revalidate(task.task_id, step.step_id)}
