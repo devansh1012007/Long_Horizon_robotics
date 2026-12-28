@@ -56,6 +56,7 @@ class StepPlan:
     trajectory: JointTrajectory
     expected_effect: ExpectedEffect
     gripper_command: GripperCommand | None = None
+    post_gripper_trajectory: JointTrajectory | None = None
     recovery_trajectories: dict[str, JointTrajectory] = field(default_factory=dict)
     recovery_gripper_commands: dict[str, GripperCommand] = field(default_factory=dict)
 
@@ -205,6 +206,11 @@ class ManipulationTaskManager:
         ):
             raise ManipulationTaskError("subgoal obj must be a non-empty object class name")
         if subgoal.skill == "pick" and object_class:
+            required_preconditions = {f"reachable({object_class})", "gripper_empty"}
+            missing_preconditions = required_preconditions - set(subgoal.pre)
+            if missing_preconditions:
+                raise ManipulationTaskError(
+                    f"pick subgoal must declare preconditions: {sorted(missing_preconditions)}")
             if f"holding({object_class})" not in subgoal.eff:
                 raise ManipulationTaskError(
                     "pick subgoal must declare holding(obj) in its effects")
@@ -266,6 +272,12 @@ class ManipulationTaskManager:
             if not close_command:
                 raise ManipulationTaskError("pick step must close the configured gripper")
         if subgoal.skill == "place" and object_class:
+            if f"holding({object_class})" not in subgoal.pre:
+                raise ManipulationTaskError(
+                    f"place subgoal must require holding({object_class})")
+            if not self.runtime.profile.workspace.contains(target_pose[:3]):
+                raise ManipulationTaskError(
+                    "place expected target pose must lie inside the configured robot workspace")
             if "gripper_empty" not in subgoal.eff:
                 raise ManipulationTaskError("place subgoal must declare gripper_empty in its effects")
             if predicate != "object_at_pose":
@@ -286,6 +298,20 @@ class ManipulationTaskManager:
                 raise ManipulationTaskError("place step must open the configured gripper")
 
         trajectory = self._trajectory(raw.get("trajectory"), label=subgoal.id)
+        post_gripper_raw = raw.get("post_gripper_trajectory")
+        post_gripper_trajectory = (
+            self._trajectory(post_gripper_raw, label=f"{subgoal.id}/post-gripper")
+            if post_gripper_raw is not None else None
+        )
+        if subgoal.skill == "pick" and post_gripper_trajectory is None:
+            raise ManipulationTaskError(
+                "pick step requires a separately supervised post_gripper_trajectory to lift the grasped object")
+        if subgoal.skill != "pick" and post_gripper_trajectory is not None:
+            raise ManipulationTaskError(
+                "post_gripper_trajectory is only supported for pick steps")
+        if gripper_command is not None and subgoal.skill not in {"pick", "place"}:
+            raise ManipulationTaskError(
+                "gripper commands are only supported by pick/place steps")
         recovery_raw = raw.get("recovery_trajectories", {})
         if not isinstance(recovery_raw, dict):
             raise ManipulationTaskError("recovery_trajectories must be an object")
@@ -321,6 +347,7 @@ class ManipulationTaskManager:
             trajectory=trajectory,
             expected_effect=expected_effect,
             gripper_command=gripper_command,
+            post_gripper_trajectory=post_gripper_trajectory,
             recovery_trajectories=recovery_trajectories,
             recovery_gripper_commands=recovery_gripper_commands,
         )
@@ -596,6 +623,7 @@ class ManipulationTaskManager:
         trajectory: JointTrajectory,
         observation_id: str | None,
         gripper_command: GripperCommand | None,
+        post_gripper_trajectory: JointTrajectory | None = None,
     ) -> str:
         """Durably record the operator-approved step before actuator motion."""
         path = self.runtime.ledger_path
@@ -630,6 +658,14 @@ class ManipulationTaskManager:
                 "joint_names": list(trajectory.joint_names),
                 "point_count": len(trajectory.times),
                 "duration_s": float(trajectory.duration),
+                "post_gripper_trajectory": (
+                    {
+                        "joint_names": list(post_gripper_trajectory.joint_names),
+                        "point_count": len(post_gripper_trajectory.times),
+                        "duration_s": float(post_gripper_trajectory.duration),
+                    }
+                    if post_gripper_trajectory is not None else None
+                ),
                 "gripper": gripper,
             },
             observation_id=observation_id,
@@ -709,6 +745,7 @@ class ManipulationTaskManager:
                         f"step dependencies are not verified: {sorted(incomplete)}")
                 trajectory = plan.trajectory
                 gripper_command = plan.gripper_command
+                post_gripper_trajectory = plan.post_gripper_trajectory
                 skill_label = plan.skill
             else:
                 if step_state.status != "recovery_required":
@@ -728,65 +765,121 @@ class ManipulationTaskManager:
                         "recovery action was not proposed by the latest diagnosis")
                 trajectory = plan.recovery_trajectories.get(recovery_action)
                 gripper_command = plan.recovery_gripper_commands.get(recovery_action)
+                post_gripper_trajectory = None
                 if trajectory is None:
                     raise ManipulationTaskError(
                         f"no operator-authored trajectory is configured for {recovery_action}")
                 skill_label = f"recovery:{recovery_action}"
 
-            if self.runtime.state_machine.state.value != "idle":
-                raise RuntimeStateError(
-                    "verified task motion requires runtime IDLE; clear faults locally before continuing")
-            self._validate_start_state(trajectory)
             if gripper_command is not None:
                 if self.runtime.profile.gripper is None:
                     raise RuntimeInterlockError("robot profile has no gripper specification")
                 if not self.runtime.adapter.get_capabilities().gripper:
                     raise RuntimeInterlockError("selected adapter does not declare gripper capability")
-            pre, scene = self._capture()
-            self._check_preconditions(run.graph.subgoal(step_id), pre)
-            if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
-                scene.held = plan.expected_effect.object_id
-            if cancel_token.is_set():
-                step_state.status = "blocked"
-                step_state.last_outcome = {
-                    "verified": False,
-                    "reason": "operator_stop_before_motion",
-                    "recovery_required": False,
-                }
-                run.status = "blocked"
-                return self._snapshot(run)
-            if motion_guard is not None:
-                motion_guard()
-            approval_record_id = self._persist_step_approval(
-                run, step_id, skill_label, trajectory,
-                pre.observation_record_id, gripper_command)
-            step_state.status = "executing"
-            step_state.attempts += 1
-            if recovery_action is not None:
-                step_state.recovery_attempts += 1
-            run.status = "running"
 
             try:
-                self.runtime.arm(owner_id, explicit_confirmation=True)
-                result = self.runtime.execute_joint_trajectory(
-                    trajectory,
-                    operator_id=owner_id,
-                    scene=scene,
-                    cancel_event=cancel_token,
-                    motion_guard=motion_guard,
-                )
-                gripper_result = None
-                if gripper_command is not None:
+                # Keep every bounded sub-action in one runtime execution
+                # critical section. Software stop remains out-of-band.
+                with self.runtime._execution_lock:
+                    if self.runtime.state_machine.state.value != "idle":
+                        raise RuntimeStateError(
+                            "verified task motion requires runtime IDLE; clear faults locally before continuing")
+                    self._validate_start_state(trajectory)
+                    pre, scene = self._capture()
+                    self._check_preconditions(run.graph.subgoal(step_id), pre)
+                    if any(item.startswith("holding(") for item in run.graph.subgoal(step_id).pre):
+                        scene.held = plan.expected_effect.object_id
                     if cancel_token.is_set():
-                        raise RuntimeInterlockError("operator stop requested before gripper action")
+                        step_state.status = "blocked"
+                        step_state.last_outcome = {
+                            "verified": False,
+                            "reason": "operator_stop_before_motion",
+                            "recovery_required": False,
+                        }
+                        run.status = "blocked"
+                        return self._snapshot(run)
                     if motion_guard is not None:
                         motion_guard()
-                    gripper_result = self.runtime.execute_gripper_command(
-                        gripper_command,
+                    approval_record_id = self._persist_step_approval(
+                        run, step_id, skill_label, trajectory,
+                        pre.observation_record_id, gripper_command,
+                        post_gripper_trajectory,
+                    )
+                    step_state.status = "executing"
+                    step_state.attempts += 1
+                    if recovery_action is not None:
+                        step_state.recovery_attempts += 1
+                    run.status = "running"
+
+                    self.runtime.arm(owner_id, explicit_confirmation=True)
+                    result = self.runtime.execute_joint_trajectory(
+                        trajectory,
                         operator_id=owner_id,
+                        scene=scene,
                         cancel_event=cancel_token,
                         motion_guard=motion_guard,
                     )
+                    gripper_result = None
+                    post_gripper_result = None
+                    pre_lift_observation_id = None
+                    if gripper_command is not None:
+                        if cancel_token.is_set():
+                            raise RuntimeInterlockError("operator stop requested before gripper action")
+                        if motion_guard is not None:
+                            motion_guard()
+                        gripper_result = self.runtime.execute_gripper_command(
+                            gripper_command,
+                            operator_id=owner_id,
+                            cancel_event=cancel_token,
+                            motion_guard=motion_guard,
+                        )
+
+                    if post_gripper_trajectory is not None:
+                        if cancel_token.is_set():
+                            raise RuntimeInterlockError("operator stop requested before lift trajectory")
+                        if motion_guard is not None:
+                            motion_guard()
+                        # A grasp is only considered safe to lift after a
+                        # fresh persisted image still sees the intended class
+                        # and the gripper reports a closed/holding state.
+                        lift_observation, lift_scene = self._capture()
+                        lift_track = next(
+                            (track for track in lift_observation.tracks
+                             if track.track_id == plan.expected_effect.object_id),
+                            None,
+                        )
+                        lift_device_state = self.runtime.adapter.get_robot_state()
+                        lift_gripper_state = (
+                            lift_device_state.gripper.state
+                            if lift_device_state.gripper is not None else None
+                        )
+                        track_age = (
+                            time.time() - float(lift_track.last_seen)
+                            if lift_track is not None else float("inf")
+                        )
+                        if (
+                            lift_track is None
+                            or getattr(lift_track, "class_name", None) != plan.expected_effect.class_name
+                            or not math.isfinite(float(lift_track.confidence))
+                            or float(lift_track.confidence) < self.verification_confidence
+                            or not math.isfinite(track_age)
+                            or track_age < -0.10
+                            or track_age > self.observation_max_age_s
+                            or lift_gripper_state not in {"closed", "holding"}
+                        ):
+                            raise RuntimeInterlockError(
+                                "grasp was not confirmed by a fresh object track and closed gripper; lift motion was withheld")
+                        pre_lift_observation_id = lift_observation.observation_record_id
+                        lift_scene.held = plan.expected_effect.object_id
+                        self._validate_start_state(post_gripper_trajectory)
+                        self.runtime.arm(owner_id, explicit_confirmation=True)
+                        post_gripper_result = self.runtime.execute_joint_trajectory(
+                            post_gripper_trajectory,
+                            operator_id=owner_id,
+                            scene=lift_scene,
+                            cancel_event=cancel_token,
+                            motion_guard=motion_guard,
+                        )
             except Exception as exc:
                 if self.runtime.state_machine.state.value == "armed":
                     try:
@@ -876,6 +969,10 @@ class ManipulationTaskManager:
                     "observation_record_id": post.observation_record_id,
                     "safety_verdict": result.safety_verdict,
                     "gripper_result": gripper_result,
+                    "post_gripper_execution_id": (
+                        post_gripper_result.execution_id if post_gripper_result else None
+                    ),
+                    "pre_lift_observation_record_id": pre_lift_observation_id,
                     "recovery_required": False,
                 }
                 run.status = (
@@ -898,8 +995,9 @@ class ManipulationTaskManager:
             stale, _final_corrupted = run.graph.mark_stale(corrupted)
             stale_steps = sorted(stale)
             for stale_id in stale_steps:
-                if run.steps[stale_id].status != "verified":
-                    run.steps[stale_id].status = "stale"
+                # Previously verified downstream effects become uncertain
+                # too when an upstream fact they depend on is corrupted.
+                run.steps[stale_id].status = "stale"
             decision = choose_recovery(
                 diagnosis,
                 subgoal_id=step_id,
