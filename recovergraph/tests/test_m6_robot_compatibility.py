@@ -504,6 +504,19 @@ class TestRos2ControlAdapter:
         finally:
             adapter.disconnect()
 
+    def test_ros2_joint_move_rejects_boolean_duration_before_transport(self):
+        profile = load_profile(ROS2_PROFILE)
+        transport = FakeRos2Transport()
+        adapter = Ros2Adapter(transport, joint_state_timeout_s=0.05)
+        adapter.connect(profile)
+        try:
+            targets = {joint: 0.0 for joint in profile.joint_order}
+            with pytest.raises(CommandRejectedError, match="real numeric value"):
+                adapter.move_to_joint_positions(targets, True)
+            assert transport.action_calls == []
+        finally:
+            adapter.disconnect()
+
     def test_ros2_gripper_rejects_boolean_and_string_widths(self):
         profile = load_profile(ROS2_PROFILE)
         transport = FakeRos2Transport()
