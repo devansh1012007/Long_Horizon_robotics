@@ -163,6 +163,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added regression tests for multi-channel PWM calibration, missing and duplicate channel mappings, invalid channel identifiers and strict integer encoder/stepper settings.
 - [x] Hardened the ROS 2 adapter boundary to reject mismatched trajectory timestamp/sample arrays and negative `time_from_start` values rather than truncating or forwarding malformed durations.
 - [x] Added regression tests proving malformed ROS 2 trajectories are rejected before the transport receives any action.
+- [x] Closed a ROS 2 stop race: stop requests are generation-tracked while a FollowJointTrajectory goal is awaiting controller acceptance; a late-accepted goal is cancelled before the transport waits for its execution result.
+- [x] Added a threaded transport regression test that issues stop while goal acceptance is pending and verifies the goal is cancelled and never reported successful.
 - [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
 - [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
 
