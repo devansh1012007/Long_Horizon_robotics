@@ -1052,6 +1052,47 @@ class TestVerifiedManipulationTasks:
         assert adapter.commands == []
         assert adapter.gripper_commands == []
 
+    @pytest.mark.parametrize(
+        "mutation",
+        [
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["times"].__setitem__(1, True),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["times"].__setitem__(1, "1.0"),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["positions"][1].__setitem__(0, False),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["positions"][1].__setitem__(0, "0.1"),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"]["target_pose"].__setitem__(0, True),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"].update(tolerance_m=True),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"].update(lift_height_m="0.05"),
+        ],
+        ids=[
+            "boolean-time",
+            "string-time",
+            "boolean-joint-position",
+            "string-joint-position",
+            "boolean-target-pose",
+            "boolean-tolerance",
+            "string-lift-height",
+        ],
+    )
+    def test_task_registration_rejects_coerced_numeric_fields_before_motion(
+        self, tmp_path, mutation
+    ):
+        client, adapter, _registry, _session_id = make_manipulation_fixture(
+            [FakePersistedObservation(z=0.02, record_id="obs-before")],
+            tmp_path,
+        )
+        payload = make_pick_task_payload()
+        mutation(payload)
+
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+
+        assert response.status_code == 422, response.text
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
     def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
         client, adapter, registry, _session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
