@@ -383,8 +383,8 @@ Merged commit: `efd5ec39d8da59ab3c672244025d39b89313c95f` (2026-12-28).
 
 ## Milestone 12 — link-volume scene collision checks
 
-Merged through PR #23 from \`phase/m12-link-scene-clearance\`, based on the M11 merge commit
-\`efd5ec39d8da59ab3c672244025d39b89313c95f\`.
+Merged through PR #23 from `phase/m12-link-scene-clearance`, based on the M11 merge commit
+`efd5ec39d8da59ab3c672244025d39b89313c95f`.
 
 - [x] Replace joint-frame-point obstacle checks with collision-volume checks for every URDF link in the selected chain.
 - [x] Reuse M11 collision-frame transforms and conservative enclosing-sphere representation for sphere, cylinder and box geometry.
@@ -395,10 +395,10 @@ Merged through PR #23 from \`phase/m12-link-scene-clearance\`, based on the M11 
 - [x] Run full CI on both exact push and PR heads: Python/RecoverGraph tests, dashboard build, ESP32 firmware, container images and Compose validation all passed.
 - [ ] Validate scene obstacle sizing, tool/payload models and clearance decisions on an actual arm.
 
-Merged commit: \`5a3dfaa42a5e7acb1ebd4da8f3a8790b4c524d6a\` (2026-12-28).
+Merged commit: `5a3dfaa42a5e7acb1ebd4da8f3a8790b4c524d6a` (2026-12-28).
 
 Verified exact-head workflows:
-- [Push CI #431](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52337208639) — all four jobs passed on \`2f0f483c14d01f2cfe79e3cf5beb0512d68e8c36\`.
+- [Push CI #431](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52337208639) — all four jobs passed on `2f0f483c14d01f2cfe79e3cf5beb0512d68e8c36`.
 - [PR CI #432](https://github.com/devansh1012007/Long_Horizon_robotics/actions/runs/52337218552) — all four jobs passed on the same source head.
 
 ### M12 boundary
