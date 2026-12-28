@@ -107,6 +107,15 @@ def verify_observation(
             fault_hypotheses=["f_perception"],
             reason="target_class_mismatch",
         )
+    if (int(getattr(target, "misses", 0)) != 0
+            or bool(getattr(target, "occluded_by_robot", False))):
+        return EffectVerification(
+            matched=True, verified=False, observed_pose=None,
+            delta_m=None, divergence=None,
+            confidence=float(target.confidence),
+            fault_hypotheses=["f_perception", "stale_perception"],
+            reason="target_not_observed_in_current_frame",
+        )
 
     confidence = float(target.confidence)
     last_seen = float(target.last_seen)
