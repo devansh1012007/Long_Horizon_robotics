@@ -407,3 +407,31 @@ Verified exact-head workflows:
 - Mesh asset resolution is not included in M12; unresolved mesh geometry is blocked. M13 adds a separate, explicit local-resource ingestion path.
 - Point-cloud/occupancy collision, oriented scene primitives and attached-object geometry are not included.
 - This is sampled software collision checking, not a safety-rated protective function or physical certification.
+
+## Milestone 13 — bounded URDF mesh resource ingestion
+
+Active on `phase/m13-urdf-mesh-resources`, opened as draft PR #24 against `main`
+after M12 merged as `5a3dfaa42a5e7acb1ebd4da8f3a8790b4c524d6a`. M13 adds local
+mesh asset resolution without weakening the fail-closed behavior for unresolved geometry.
+
+- [x] Resolve relative mesh paths beneath the source URDF directory or an explicit resource root.
+- [x] Resolve `package://` URIs only through an explicit package-to-directory allow-list.
+- [x] Restrict absolute and `file://` paths to allow-listed roots; resolve symlinks before checking containment.
+- [x] Reject network URI schemes, remote file hosts, unsupported extensions, missing files and path escapes.
+- [x] Parse local OBJ and ASCII/binary STL vertex data without invoking shell commands or fetching remote assets.
+- [x] Enforce configurable file-size, vertex and face limits before creating collision bounds.
+- [x] Apply URDF mesh scale and compute a conservative sphere centre/radius from the actual scaled mesh vertices.
+- [x] Apply the mesh proxy's off-origin local centre through collision-origin and link transforms for both self-collision and scene clearance.
+- [x] Add regression tests for relative/package paths, traversal, symlink escapes, malformed indices, resource limits, STL formats, scaling and transformed proxy centres.
+- [x] Document resolver configuration and the collision approximation.
+- [ ] Run M13 Python/RecoverGraph, dashboard, firmware and container CI on both push and PR heads.
+- [ ] Review mesh fixture behavior against a representative robot description package.
+- [ ] Validate real robot collision assets, tools, payloads and clearance behavior on physical hardware.
+
+### M13 safety and geometry boundary
+
+- M13 performs local mesh ingestion and uses a conservative enclosing sphere; it does not perform triangle-triangle or triangle-obstacle distance queries.
+- A long or concave mesh can have a loose proxy and reject collision-free paths. The proxy encloses all loaded mesh vertices after URDF scale.
+- Only local STL and OBJ files are supported. Network loading and implicit ROS package discovery are intentionally absent.
+- Attached payloads are not yet modeled as moving collision bodies. Scene objects remain spherical and M11/M12 trajectory checks remain sampled.
+- This remains software collision analysis, not continuous-time proof, a safety-rated protective function or physical commissioning.

@@ -286,9 +286,9 @@ controller access by a program that ignores the lock is outside its scope.
 The articulated safety supervisor can inspect URDF link collision primitives
 over a densified trajectory. Sphere, cylinder and box primitives are currently
 checked using conservative enclosing spheres; directly adjacent links are
-excluded from self-collision pairs. The supervisor rejects partial models,
-unsupported mesh geometry and trajectories that exceed the bounded sampling
-budget. A model with no collision geometry is blocked by default; the
+excluded from self-collision pairs. Resolved STL/OBJ assets use vertex-derived
+enclosing spheres; unresolved mesh geometry and trajectories that exceed the
+bounded sampling budget are rejected. A model with no collision geometry is blocked by default; the
 explicit legacy-fixture opt-out leaves a visible `not_evaluated` warning and
 is not suitable for physical motion.
 
@@ -302,8 +302,25 @@ continuous-time proof or safety-rated robot protection. See
 
 The safety supervisor now checks each URDF link collision volume against
 spherical scene obstacles along the sampled trajectory, instead of measuring
-only joint-frame points. The current geometry model uses conservative
-enclosing spheres for URDF spheres, cylinders and boxes. Missing, incomplete
-or unsupported mesh geometry and malformed obstacle records block motion.
-The currently held object remains excluded from external-obstacle checks.
-See [the M12 scene-clearance boundary](docs/robotics/scene-clearance.md).
+only joint-frame points. The current geometry model uses conservative enclosing spheres for
+URDF primitives and resolved STL/OBJ meshes. Missing, incomplete or unresolved
+mesh geometry and malformed obstacle records block motion. The currently held
+object remains excluded from external-obstacle checks. See
+[the M12 scene-clearance boundary](docs/robotics/scene-clearance.md) and
+[the M13 mesh-resource boundary](docs/robotics/mesh-collision.md).
+
+
+## URDF mesh collision assets (M13)
+
+URDF collision meshes can be loaded from local STL and OBJ assets. Relative
+paths from a URDF file stay beneath that file's directory; XML strings require
+an explicit mesh root, and ROS-style `package://` URIs require an explicit
+package allow-list. Resolved files are checked for path traversal and symlink
+escapes and are bounded by file-size, vertex and face limits. Network mesh
+fetching is not supported.
+
+The loader applies URDF scale and computes a conservative sphere around the
+mesh's actual vertices, including an off-origin proxy centre transformed by
+the collision origin. This is not triangle-accurate collision detection; long
+and concave components may be conservatively rejected. See
+[the M13 mesh-resource and collision boundary](docs/robotics/mesh-collision.md).
