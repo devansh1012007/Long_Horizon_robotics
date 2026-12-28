@@ -7,6 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from rg_robot.actuator_drivers import (
+    ActuatorMappingError,
+    SmartServoTickMapper,
+    StepDirectionMapper,
+    default_actuator_driver_registry,
+)
 from rg_robot.adapters.ros2 import Ros2Adapter
 from rg_robot.adapters.vendor import VendorSdkAdapter, VendorSdkDriver
 from rg_robot.compatibility import build_compatibility_report
@@ -435,3 +441,63 @@ class TestAdapterRegistryM6:
         assert isinstance(ros2, Ros2Adapter)
         vendor = registry.create("vendor_sdk", FakeVendorDriver())
         assert isinstance(vendor, VendorSdkAdapter)
+
+
+
+class TestActuatorOutputMappers:
+    def test_default_registry_uses_each_pwm_channels_own_calibration(self):
+        profile = load_profile()
+        registry = default_actuator_driver_registry(
+            pwm_calibration={
+                0: (500, 2500),
+                1: (600, 2400),
+                2: (700, 2300),
+            }
+        )
+
+        base = registry.encode(profile, "base_joint", 0.6)
+        shoulder = registry.encode(profile, "shoulder_joint", 0.5)
+        elbow = registry.encode(profile, "elbow_joint", 0.75)
+
+        assert registry.registered() == ["servo_pwm"]
+        assert (base.channel, base.position_value) == (0, pytest.approx(2000.0))
+        assert (shoulder.channel, shoulder.position_value) == (1, pytest.approx(1950.0))
+        assert (elbow.channel, elbow.position_value) == (2, pytest.approx(1900.0))
+
+    def test_missing_channel_calibration_does_not_reuse_another_channels_mapper(self):
+        profile = load_profile()
+        registry = default_actuator_driver_registry(
+            pwm_calibration={0: (500, 2500)}
+        )
+
+        with pytest.raises(ActuatorMappingError, match="channel 1"):
+            registry.encode(profile, "shoulder_joint", 0.0)
+
+    def test_channel_specific_mapper_registration_rejects_invalid_or_duplicate_channels(self):
+        from rg_robot.actuator_drivers import ActuatorDriverRegistry, ServoPwmMapper
+
+        registry = ActuatorDriverRegistry()
+        with pytest.raises(ValueError, match="non-negative integer"):
+            registry.register(ServoPwmMapper(500, 2500), channel=True)
+        with pytest.raises(ValueError, match="non-negative integer"):
+            registry.register(ServoPwmMapper(500, 2500), channel=-1)
+
+        registry.register(ServoPwmMapper(500, 2500), channel=0)
+        with pytest.raises(ValueError, match="channel 0"):
+            registry.register(ServoPwmMapper(600, 2400), channel=0)
+
+    @pytest.mark.parametrize(
+        "factory",
+        [
+            lambda: SmartServoTickMapper(4096.5, 2048),
+            lambda: SmartServoTickMapper(4096, 2048.5),
+            lambda: SmartServoTickMapper(4096, 2048, True),
+            lambda: StepDirectionMapper(200.5),
+            lambda: StepDirectionMapper(200, 16.5),
+            lambda: StepDirectionMapper(200, 16, 0.5),
+            lambda: StepDirectionMapper(200, 16, 0, True),
+        ],
+    )
+    def test_encoder_and_stepper_calibration_integer_fields_are_strict(self, factory):
+        with pytest.raises(ActuatorMappingError):
+            factory()
