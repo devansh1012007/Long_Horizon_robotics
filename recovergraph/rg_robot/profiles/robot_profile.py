@@ -208,10 +208,12 @@ class RobotProfile:
                 max=tuple(d.get("workspace", {}).get(
                     "max", WorkspaceSpec().max))),
             safety=SafetySpec(
-                require_calibration=bool(d.get("safety", {}).get(
-                    "require_calibration", True)),
-                require_camera=bool(d.get("safety", {}).get(
-                    "require_camera", True)),
+                # Preserve wire types so validate() can reject values such
+                # as the string "false" instead of coercing them to True.
+                require_calibration=d.get("safety", {}).get(
+                    "require_calibration", True),
+                require_camera=d.get("safety", {}).get(
+                    "require_camera", True),
                 maximum_command_age_ms=int(d.get("safety", {}).get(
                     "maximum_command_age_ms", 500)),
                 max_joint_velocity=d.get("safety", {}).get(
