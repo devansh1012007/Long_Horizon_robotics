@@ -106,7 +106,10 @@ class MeshResourceResolver:
             raise MeshResourceError("mesh filename must be a non-empty string")
 
         raw = filename.strip()
-        parsed = urlsplit(raw)
+        try:
+            parsed = urlsplit(raw)
+        except ValueError as exc:
+            raise MeshResourceError("mesh resource URI is malformed") from exc
         if parsed.query or parsed.fragment:
             raise MeshResourceError("mesh resource URIs cannot contain query or fragment data")
 
