@@ -7,8 +7,10 @@ from rg_core import BeliefState, GripperState, RobotTelemetry
 from rg_motion.planner import MotionPlanner
 from rg_robot.interfaces.robot_adapter import RobotState, TelemetrySample
 from rg_robot.kinematics.kinematics import Kinematics
+from rg_robot.kinematics.collision import inspect_self_collision
 from rg_robot.kinematics.urdf import build_chain, parse_urdf
 from rg_robot.profiles.robot_profile import RobotProfile
+from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime import (
     ArticulatedSafetySupervisor,
     ExecutionLedger,
@@ -48,6 +50,64 @@ THREE_LINK_URDF = """
 </robot>
 """
 
+SWEEP_COLLISION_URDF = """
+<robot name="swept-collision-test">
+  <link name="base">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="link1">
+    <collision><geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="link2">
+    <collision><origin xyz="-0.3 0 0"/>
+      <geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <link name="tool">
+    <collision><origin xyz="0.3 0 0"/>
+      <geometry><sphere radius="0.04"/></geometry></collision>
+  </link>
+  <joint name="j1" type="revolute">
+    <parent link="base"/><child link="link1"/>
+    <origin xyz="0.3 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2" upper="2" effort="1" velocity="10"/>
+  </joint>
+  <joint name="j2" type="revolute">
+    <parent link="link1"/><child link="link2"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2" upper="2" effort="1" velocity="10"/>
+  </joint>
+  <joint name="tool_fixed" type="fixed">
+    <parent link="link2"/><child link="tool"/>
+  </joint>
+</robot>
+"""
+
+
+
+
+def sweep_collision_profile() -> RobotProfile:
+    return RobotProfile.from_dict({
+        "robot": {"id": "swept-collision-arm", "name": "Swept collision arm",
+                  "adapter": "kinematic_sim"},
+        "kinematics": {"model_type": "none", "joint_order": ["j1", "j2"]},
+        "actuators": [
+            {"joint": "j1", "min_position": -2.0, "max_position": 2.0,
+             "max_velocity": 10.0},
+            {"joint": "j2", "min_position": -2.0, "max_position": 2.0,
+             "max_velocity": 10.0},
+        ],
+        "workspace": {"min": [-0.6, -0.6, -0.1],
+                      "max": [0.6, 0.6, 0.6]},
+        "safety": {"require_calibration": False, "require_camera": False,
+                   "max_joint_velocity": 10.0},
+    })
+
+
+def sweep_collision_kinematics() -> Kinematics:
+    return Kinematics(build_chain(
+        parse_urdf(SWEEP_COLLISION_URDF), "base", "tool"
+    ))
+
 
 def arm_profile() -> RobotProfile:
     return RobotProfile.from_dict({
@@ -77,9 +137,36 @@ def arm_kinematics() -> Kinematics:
                                   "base", "tool"))
 
 
+def collision_arm_kinematics(
+    radius: float = 0.02,
+    *,
+    include_tool: bool = True,
+    mesh_tool: bool = False,
+) -> Kinematics:
+    source = THREE_LINK_URDF
+    for link_name in ("base", "a", "b", "c", "tool"):
+        if link_name == "tool" and not include_tool:
+            continue
+        if link_name == "tool" and mesh_tool:
+            shape = '<mesh filename="package://test/tool.stl"/>'
+        else:
+            shape = f'<sphere radius="{radius}"/>'
+        link = (
+            f'<link name="{link_name}"><collision name="{link_name}-collision">'
+            f'<geometry>{shape}</geometry></collision></link>'
+        )
+        source = source.replace(f'<link name="{link_name}"/>', link)
+    return Kinematics(build_chain(parse_urdf(source), "base", "tool"))
+
+
 def make_supervisor() -> ArticulatedSafetySupervisor:
-    return ArticulatedSafetySupervisor(arm_profile(),
-                                       kinematics=arm_kinematics())
+    # This legacy fixture has no URDF collision geometry; tests that exercise
+    # only workspace/scene checks opt out explicitly rather than hiding that gap.
+    return ArticulatedSafetySupervisor(
+        arm_profile(),
+        kinematics=arm_kinematics(),
+        require_collision_geometry=False,
+    )
 
 
 def plan_move(q0, q1):
@@ -156,6 +243,114 @@ class TestArticulatedSafetySupervisor:
         for key in ("accepted", "reason", "violations",
                     "checked_profile_version", "checked_calibration_version"):
             assert key in d
+
+
+    def test_no_collision_geometry_is_explicitly_not_evaluated(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        verdict = make_supervisor().review_trajectory(traj, now=10.0)
+        warning = next(
+            item for item in verdict.violations
+            if item["check"] == "self_collision"
+        )
+        assert "not_evaluated" in warning["detail"]
+        assert verdict.accepted
+
+    def test_required_collision_geometry_fails_closed_when_absent(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(), kinematics=arm_kinematics()
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_unavailable"
+
+    def test_non_adjacent_link_self_collision_blocks_motion(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.08),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision"
+        assert "link base" in verdict.violations[0]["detail"]
+
+    def test_partial_collision_model_fails_closed(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.02, include_tool=False),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_incomplete"
+        assert "tool" in verdict.violations[0]["detail"]
+
+    def test_sampling_budget_exhaustion_fails_closed(self):
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 1001.0],
+            [[0.0, np.pi / 2.0], [0.0, -np.pi / 2.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            sweep_collision_profile(),
+            kinematics=sweep_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        verdict = supervisor.review_trajectory(trajectory, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "trajectory_sampling_limit"
+        assert "more than 50000 samples" in verdict.violations[0]["detail"]
+
+    def test_mid_trajectory_self_collision_is_detected(self):
+        trajectory = JointTrajectory(
+            ["j1", "j2"],
+            [0.0, 1.0],
+            [[0.0, np.pi / 2.0], [0.0, -np.pi / 2.0]],
+        )
+        supervisor = ArticulatedSafetySupervisor(
+            sweep_collision_profile(),
+            kinematics=sweep_collision_kinematics(),
+            clearance_margin_m=0.0,
+            table_z=-0.1,
+        )
+        kinematics = sweep_collision_kinematics()
+        start = inspect_self_collision(
+            kinematics, trajectory.positions[0], margin_m=0.0
+        )
+        end = inspect_self_collision(
+            kinematics, trajectory.positions[-1], margin_m=0.0
+        )
+        assert start.model_complete and not start.collisions
+        assert end.model_complete and not end.collisions
+
+        verdict = supervisor.review_trajectory(trajectory, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision"
+        collision = next(
+            item for item in verdict.violations
+            if item["check"] == "self_collision"
+        )
+        assert {collision["link_a"], collision["link_b"]} == {
+            "base", "link2"
+        }
+        # Bounding spheres first touch before their centers coincide at t=0.5.
+        assert collision["sample_t"] == pytest.approx(0.42, abs=0.02)
+
+    def test_mesh_collision_model_fails_closed(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.02, mesh_tool=True),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_incomplete"
+        assert "tool/tool-collision:mesh" in verdict.violations[0]["detail"]
 
 
 # --------------------------------------------------------------------------- #

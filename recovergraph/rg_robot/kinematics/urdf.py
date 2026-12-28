@@ -1,17 +1,46 @@
-"""Minimal URDF ingestion (platform spec §4.4).
+"""URDF ingestion for kinematics and articulated collision checking.
 
-Recovers the joint chain from base frame to tool frame: joint types,
-origins, axes and limits. This parser intentionally reads only the
-kinematic subset required by FK, IK and articulated model generation.
-Unknown topology is rejected rather than guessed.
+Recovers the base-to-tool joint chain, joint limits and per-link collision
+primitives needed by FK, IK, motion safety review and articulated model
+generation. Unknown topology or malformed collision geometry is rejected
+rather than guessed.
 """
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MOVABLE_TYPES = ("revolute", "continuous", "prismatic")
+
+
+@dataclass(frozen=True)
+class UrdfCollision:
+    """One URDF link collision primitive, expressed in the link frame."""
+
+    name: str
+    geometry_type: str
+    dimensions: tuple[float, ...]
+    origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    mesh_filename: str | None = None
+
+    @property
+    def bounding_radius(self) -> float | None:
+        """Conservative origin-centred sphere radius for supported primitives.
+
+        Boxes and cylinders are enclosed by a sphere. Mesh dimensions cannot
+        be inferred from their URDF scale alone and therefore return None.
+        """
+        if self.geometry_type == "sphere":
+            return self.dimensions[0]
+        if self.geometry_type == "cylinder":
+            radius, length = self.dimensions
+            return math.hypot(radius, length / 2.0)
+        if self.geometry_type == "box":
+            return math.sqrt(sum((side / 2.0) ** 2 for side in self.dimensions))
+        return None
 
 
 @dataclass
@@ -27,6 +56,8 @@ class UrdfJoint:
     upper: float | None = None
     max_velocity: float | None = None
     max_effort: float | None = None
+    parent_collision_geometry: list[UrdfCollision] = field(default_factory=list)
+    child_collision_geometry: list[UrdfCollision] = field(default_factory=list)
 
     @property
     def movable(self) -> bool:
@@ -40,6 +71,7 @@ class UrdfChain:
     base_link: str
     tool_link: str
     joints: list = field(default_factory=list)
+    link_collisions: dict[str, list[UrdfCollision]] = field(default_factory=dict)
 
     @property
     def joint_names(self) -> list:
@@ -91,14 +123,115 @@ def _floats(text: str, count: int) -> tuple:
     return tuple(parts)
 
 
+def _finite_floats(text: str, count: int) -> tuple[float, ...]:
+    values = _floats(text, count)
+    if not all(math.isfinite(value) for value in values):
+        raise UrdfError(f"non-finite numeric value {text!r}")
+    return values
+
+
+def _parse_link_collision(
+    link_name: str,
+    element: ET.Element,
+    index: int,
+) -> UrdfCollision:
+    origins = element.findall("origin")
+    if len(origins) > 1:
+        raise UrdfError(
+            f"link {link_name!r} collision {index} has multiple origin elements"
+        )
+    origin = origins[0] if origins else None
+    xyz = (0.0, 0.0, 0.0)
+    rpy = (0.0, 0.0, 0.0)
+    if origin is not None:
+        if origin.get("xyz") is not None:
+            xyz = _finite_floats(origin.get("xyz", ""), 3)
+        if origin.get("rpy") is not None:
+            rpy = _finite_floats(origin.get("rpy", ""), 3)
+
+    geometries = element.findall("geometry")
+    if len(geometries) != 1:
+        raise UrdfError(
+            f"link {link_name!r} collision {index} requires exactly one "
+            "geometry element"
+        )
+    geometry = geometries[0]
+    primitives = list(geometry)
+    if len(primitives) != 1 or primitives[0].tag not in {
+        "sphere", "cylinder", "box", "mesh"
+    }:
+        raise UrdfError(
+            f"link {link_name!r} collision {index} requires exactly one "
+            "supported geometry primitive (sphere, cylinder, box or mesh)"
+        )
+    primitive = primitives[0]
+    kind = primitive.tag
+    mesh_filename = None
+
+    if kind == "sphere":
+        try:
+            dimensions = (float(primitive.attrib["radius"]),)
+        except (KeyError, ValueError) as exc:
+            raise UrdfError("sphere collision requires a numeric radius") from exc
+    elif kind == "cylinder":
+        try:
+            dimensions = (
+                float(primitive.attrib["radius"]),
+                float(primitive.attrib["length"]),
+            )
+        except (KeyError, ValueError) as exc:
+            raise UrdfError(
+                "cylinder collision requires numeric radius and length"
+            ) from exc
+    elif kind == "box":
+        size = primitive.get("size")
+        if size is None:
+            raise UrdfError("box collision requires a size attribute")
+        dimensions = _finite_floats(size, 3)
+    else:
+        mesh_filename = primitive.get("filename")
+        if not mesh_filename or not mesh_filename.strip():
+            raise UrdfError("mesh collision requires a non-empty filename")
+        scale = primitive.get("scale", "1 1 1")
+        dimensions = _finite_floats(scale, 3)
+
+    if not all(math.isfinite(value) and value > 0 for value in dimensions):
+        raise UrdfError(
+            f"link {link_name!r} collision {index} dimensions must be "
+            "finite and positive"
+        )
+    return UrdfCollision(
+        name=element.get("name") or f"{link_name}:collision:{index}",
+        geometry_type=kind,
+        dimensions=dimensions,
+        origin_xyz=xyz,
+        origin_rpy=rpy,
+        mesh_filename=mesh_filename,
+    )
+
+
 def parse_urdf(source: str | Path) -> list[UrdfJoint]:
-    """Parse all joints from a URDF file path or XML string."""
+    """Parse joints and preserve collision primitives for links in the model."""
     try:
         root = ET.fromstring(_source_text(source))
     except (ET.ParseError, UnicodeError) as exc:
         raise UrdfError(f"invalid URDF XML: {exc}") from exc
     if root.tag != "robot":
         raise UrdfError("URDF root element must be <robot>")
+
+    link_collisions: dict[str, list[UrdfCollision]] = {}
+    for link in root.findall("link"):
+        link_name = link.get("name")
+        if not link_name or not link_name.strip():
+            raise UrdfError("link requires a non-empty name")
+        if link_name in link_collisions:
+            raise UrdfError(f"duplicate link name {link_name!r}")
+        entries = [
+            _parse_link_collision(link_name, collision, index)
+            for index, collision in enumerate(link.findall("collision"))
+        ]
+        link_collisions[link_name] = entries
+
     joints: list[UrdfJoint] = []
     for element in root.findall("joint"):
         name = element.get("name")
@@ -119,6 +252,8 @@ def parse_urdf(source: str | Path) -> list[UrdfJoint]:
             type=joint_type,
             parent=parent.get("link"),
             child=child.get("link"),
+            parent_collision_geometry=list(link_collisions.get(parent.get("link"), [])),
+            child_collision_geometry=list(link_collisions.get(child.get("link"), [])),
         )
         origin = element.find("origin")
         if origin is not None:
@@ -172,7 +307,17 @@ def build_chain(
         path.append(joint)
         link = joint.parent
     path.reverse()
-    return UrdfChain(base_link=base_link, tool_link=tool_link, joints=path)
+    link_collisions: dict[str, list[UrdfCollision]] = {}
+    if path:
+        link_collisions[base_link] = list(path[0].parent_collision_geometry)
+        for joint in path:
+            link_collisions[joint.child] = list(joint.child_collision_geometry)
+    return UrdfChain(
+        base_link=base_link,
+        tool_link=tool_link,
+        joints=path,
+        link_collisions=link_collisions,
+    )
 
 
 def load_chain(

@@ -352,3 +352,27 @@ Verified workflows: [push run #366](https://github.com/devansh1012007/Long_Horiz
 - They do not coordinate machines using different paths, different per-user roots,
   or programs that directly access the robot controller without this runtime.
 - The lock is not an emergency stop, safety supervisor, calibration record or hardware certification.
+
+
+## Milestone 11 — URDF link-level self-collision
+
+Stacked on `phase/m11-urdf-self-collision`, based on the M10 implementation
+head `673a702281ec24924371e54e32c028c684ff3ece`.
+
+- [x] Preserve per-link URDF collision primitives and collision-frame origins for the selected base-to-tool chain.
+- [x] Parse and validate sphere, cylinder, box and mesh collision declarations; reject malformed dimensions, non-finite origins, duplicate link names and unsupported primitives.
+- [x] Expose complete base/child link transforms from the kinematics model.
+- [x] Implement conservative enclosing-sphere checks for sphere/cylinder/box primitives, excluding directly adjacent links.
+- [x] Densify piecewise-linear trajectories at up to 20 ms intervals and reject paths that exceed the 50,000-sample budget.
+- [x] Fail closed when a configured collision model is partial or contains unsupported mesh geometry; require collision geometry by default.
+- [x] Keep legacy no-geometry test fixtures explicit through `require_collision_geometry=False`; verdict remains marked `not_evaluated`.
+- [x] Add unit and supervisor integration tests for geometry parsing, transforms, collision pairs, path sampling and fail-closed behavior.
+- [ ] Run full M11 Python/RecoverGraph, dashboard, firmware and container CI on the stacked branch and its PR.
+- [ ] Validate collision geometry against an actual arm, tool and payload; physical validation has not been performed.
+
+### M11 safety boundary
+
+- Bounding spheres enclose supported primitives; this can conservatively reject safe poses.
+- Mesh geometry is parsed but not evaluated; any mesh-containing chain is blocked instead of silently treated as clear.
+- Direct parent/child link pairs are excluded. Accurate URDF collision geometry and correct tool/payload modelling remain operator responsibilities.
+- This software check does not replace rated guarding, controller safety functions or an emergency stop.
