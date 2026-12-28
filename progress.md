@@ -161,6 +161,8 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - [x] Added calibrated SI-to-driver mappers for PWM servos, smart-servo encoder ticks and step/direction outputs, plus an example six-axis ROS 2 profile/URDF and profile-specific benchmark trajectories.
 - [x] Fixed per-channel calibration routing: actuator mappers are now selected by actuator type and channel, so different joints can use independent endpoint/tick/step calibrations. A type-wide mapper remains available as a compatibility fallback.
 - [x] Added regression tests for multi-channel PWM calibration, missing and duplicate channel mappings, invalid channel identifiers and strict integer encoder/stepper settings.
+- [x] Hardened the ROS 2 adapter boundary to reject mismatched trajectory timestamp/sample arrays and negative `time_from_start` values rather than truncating or forwarding malformed durations.
+- [x] Added regression tests proving malformed ROS 2 trajectories are rejected before the transport receives any action.
 - [ ] M6 CI — not yet verified. The workflow runs on PRs and on pushes to `main`/`master`; this development branch has no M6 PR yet, so these changes have not passed the repository workflow.
 - [ ] Physical ROS 2 controller, vendor SDK, actuator calibration, second-arm and emergency-stop commissioning — not performed.
 
