@@ -203,3 +203,27 @@ The next platform milestones remain separate: Milestone 2 (local runtime
 and ESP32 bring-up), Milestone 3 (real camera capture and calibration),
 Milestone 4 (Robot Studio frontend and visual viewer), Milestone 5
 (end-to-end manipulation) and Milestone 6 (second-arm compatibility).
+
+
+## Execution ledger verification and read-only replay
+
+Newly appended runtime JSONL records use a SHA-256 hash chain. Verify a ledger
+without opening a robot adapter or issuing commands:
+
+\`\`\`bash
+recovergraph-ledger verify recovergraph-execution.jsonl
+recovergraph-ledger replay recovergraph-execution.jsonl --execution-id EXECUTION_ID
+\`\`\`
+
+Replay is a chronological, read-only inspection of recorded events. It does
+not re-run trajectories or connect to hardware. Exit code 0 means the file is
+sealed and verified (or empty), 2 means readable legacy rows are present but
+are not cryptographically sealed, and 1 means the file is invalid or cannot be
+read. Existing legacy JSONL remains readable; new sealed rows are anchored to
+the exact legacy prefix, which is still explicitly reported as unsealed.
+
+The hash chain detects modified, deleted, reordered and truncated rows. It is
+not a digital signature or remote trust anchor: an attacker able to rewrite
+the entire file can construct a new chain. Export or sign the reported chain
+tip in an independently controlled system when external tamper evidence is
+required.

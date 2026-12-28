@@ -233,3 +233,25 @@ Implemented on `phase/m6-generalized-robot-compatibility`; this is an M6 develop
 - Do not remove tests or weaken safety gates to obtain green CI.
 - Report local/CI test outcomes separately from physical hardware validation.
 - Never describe commanded hobby-servo values as measured joint feedback.
+
+
+## Milestone 7 — Tamper-evident execution ledger and read-only replay
+
+Implemented on phase/m7-tamper-evident-ledger-replay, stacked on the M6
+integration head. Scope is software-only forensic integrity; it does not claim
+physical commissioning or automatic motion replay.
+
+- [x] Add versioned SHA-256 hash chaining to newly appended JSONL ledger rows, with canonical JSON, previous-hash linkage and monotonic physical-row sequence.
+- [x] Preserve old JSONL as readable legacy data while reporting it as legacy_unsealed; anchor any new sealed suffix to the exact legacy prefix bytes.
+- [x] Refuse appends to malformed, truncated or hash-invalid ledgers. Fsync appended records before returning.
+- [x] Validate the JSONL schema, reject duplicate JSON keys and non-finite JSON constants, and detect payload edits, row deletion/reordering and trailing truncation.
+- [x] Add recovergraph-ledger verify and recovergraph-ledger replay; replay is read-only event inspection and never loads robot adapters or sends commands.
+- [ ] Run the full CI suite and inspect the exact PR-head workflow result.
+
+### M7 integrity boundary
+
+- A pure legacy file is readable but not cryptographically verified. The verifier never upgrades historical rows to verified.
+- A mixed legacy/sealed file reports legacy_unsealed; its newly sealed suffix is verified against an anchor derived from the exact legacy prefix bytes.
+- The chain detects row/content modification, deletion, reordering and truncation after sealing. It cannot prevent an attacker with write access from rewriting the whole file and constructing a new chain.
+- This is not a digital signature, authenticated timestamp, WORM store or remote audit service. Independent retention/signing of the chain tip is a future trust-anchor feature.
+- Replay means chronological inspection of recorded events only. It does not execute commands or reproduce robot motion.

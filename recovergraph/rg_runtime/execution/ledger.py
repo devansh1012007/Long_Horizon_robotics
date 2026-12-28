@@ -1,28 +1,79 @@
-"""Unified execution ledger (platform spec §9.2).
+"""Unified execution ledger with append-only, tamper-evident JSONL storage.
 
-Every physical action produces a ledger entry, and the ledger must
-distinguish planned, accepted, commanded, driver-acknowledged, measured
-and verified events — these are not equivalent stages (§9.2). Entries
-persist as JSONL so executions can be inspected afterwards, including
-camera observations, planned trajectories, telemetry, safety decisions
-and recovery events (§1, §10.8).
+Legacy JSONL rows remain readable but are reported as unsealed. New rows are
+SHA-256 linked to the previous row. This detects edits, deletions, reordering
+and truncation inside a sealed chain; it is not a digital signature and cannot
+prove that an attacker with write access did not rewrite the entire file.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
+from typing import Iterable
+
+
+INTEGRITY_VERSION = 1
+GENESIS_HASH = "0" * 64
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_INTEGRITY_FIELDS = {
+    "integrity_version",
+    "integrity_sequence",
+    "previous_hash",
+    "entry_hash",
+}
+
+
+class LedgerIntegrityError(ValueError):
+    """A JSONL ledger is malformed or its integrity chain does not verify."""
+
+    def __init__(self, message: str, *, line_number: int | None = None):
+        super().__init__(message)
+        self.line_number = line_number
+
+
+@dataclass(frozen=True)
+class LedgerVerification:
+    """Read-only verification summary for an execution ledger file."""
+
+    status: str
+    chain_valid: bool
+    fully_verified: bool
+    line_count: int
+    sealed_entries: int
+    legacy_entries: int
+    chain_tip: str
+    error_line: int | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "status": self.status,
+            "chain_valid": self.chain_valid,
+            "fully_verified": self.fully_verified,
+            "line_count": self.line_count,
+            "sealed_entries": self.sealed_entries,
+            "legacy_entries": self.legacy_entries,
+            "chain_tip": self.chain_tip,
+            "error_line": self.error_line,
+            "error": self.error,
+        }
 
 
 class LedgerStage(str, Enum):
-    PLANNED = "planned"                # motion planned
-    ACCEPTED = "accepted"              # safety supervisor approved
-    COMMAND_SENT = "command_sent"      # adapter transmitted
-    DRIVER_ACKED = "driver_acked"      # device acknowledged
-    MEASURED = "measured"              # telemetry received
-    EFFECT_VERIFIED = "effect_verified"  # camera verification done
+    PLANNED = "planned"
+    ACCEPTED = "accepted"
+    COMMAND_SENT = "command_sent"
+    DRIVER_ACKED = "driver_acked"
+    MEASURED = "measured"
+    EFFECT_VERIFIED = "effect_verified"
 
 
 @dataclass
@@ -31,7 +82,7 @@ class HardwareLedgerEntry:
     step_id: str
     robot_id: str
     skill: str
-    environment: str                     # §3.1: kinematic_simulation | mujoco_simulation | hardware
+    environment: str
     stage: LedgerStage
     timestamp: float = 0.0
     planned_target: dict = field(default_factory=dict)
@@ -48,10 +99,13 @@ class HardwareLedgerEntry:
     stale_subgoals: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        d = {
-            "execution_id": self.execution_id, "step_id": self.step_id,
-            "robot_id": self.robot_id, "skill": self.skill,
-            "environment": self.environment, "stage": self.stage.value,
+        return {
+            "execution_id": self.execution_id,
+            "step_id": self.step_id,
+            "robot_id": self.robot_id,
+            "skill": self.skill,
+            "environment": self.environment,
+            "stage": self.stage.value,
             "timestamp": self.timestamp,
             "planned_target": self.planned_target,
             "trajectory_id": self.trajectory_id,
@@ -66,14 +120,18 @@ class HardwareLedgerEntry:
             "recovery_decision": self.recovery_decision,
             "stale_subgoals": list(self.stale_subgoals),
         }
-        return d
 
     @staticmethod
     def from_dict(d: dict) -> HardwareLedgerEntry:
+        if not isinstance(d, dict):
+            raise ValueError("ledger entry must be a JSON object")
         return HardwareLedgerEntry(
-            execution_id=d["execution_id"], step_id=d["step_id"],
-            robot_id=d["robot_id"], skill=d["skill"],
-            environment=d["environment"], stage=LedgerStage(d["stage"]),
+            execution_id=d["execution_id"],
+            step_id=d["step_id"],
+            robot_id=d["robot_id"],
+            skill=d["skill"],
+            environment=d["environment"],
+            stage=LedgerStage(d["stage"]),
             timestamp=d.get("timestamp", 0.0),
             planned_target=d.get("planned_target", {}),
             trajectory_id=d.get("trajectory_id"),
@@ -86,14 +144,312 @@ class HardwareLedgerEntry:
             verification=d.get("verification"),
             diagnosis=d.get("diagnosis"),
             recovery_decision=d.get("recovery_decision"),
-            stale_subgoals=list(d.get("stale_subgoals", [])))
+            stale_subgoals=list(d.get("stale_subgoals", [])),
+        )
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict())
+        """Return the historic unsealed representation for compatibility."""
+        return json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False)
+
+
+def _canonical_json(value: dict) -> bytes:
+    try:
+        return json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise LedgerIntegrityError(f"ledger entry is not canonical JSON: {exc}") from exc
+
+
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+
+def _parse_json_object(raw: bytes, line_number: int) -> dict:
+    try:
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(value, dict):
+            raise ValueError("ledger row must be a JSON object")
+        HardwareLedgerEntry.from_dict(value)
+        return value
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, KeyError) as exc:
+        raise LedgerIntegrityError(
+            f"invalid ledger row: {exc}", line_number=line_number
+        ) from exc
+
+
+def _legacy_anchor(raw_line: bytes) -> str:
+    """Bind a future sealed suffix to the exact bytes of a legacy prefix."""
+    return hashlib.sha256(b"recovergraph-legacy-jsonl-v1:" + raw_line).hexdigest()
+
+
+def _invalid_report(
+    *,
+    line_count: int,
+    sealed_entries: int,
+    legacy_entries: int,
+    chain_tip: str,
+    line_number: int,
+    error: str,
+) -> LedgerVerification:
+    return LedgerVerification(
+        status="invalid",
+        chain_valid=False,
+        fully_verified=False,
+        line_count=line_count,
+        sealed_entries=sealed_entries,
+        legacy_entries=legacy_entries,
+        chain_tip=chain_tip,
+        error_line=line_number,
+        error=error,
+    )
+
+
+def verify_jsonl(path: str | Path) -> LedgerVerification:
+    """Verify a ledger without loading adapters or issuing robot commands.
+
+    Legacy rows are readable but remain unsealed. When sealed rows follow a
+    legacy prefix, the first sealed row is anchored to the exact legacy bytes;
+    the report still marks the file legacy_unsealed.
+    """
+    data = Path(path).expanduser().read_bytes()
+    if not data:
+        return LedgerVerification(
+            status="empty",
+            chain_valid=True,
+            fully_verified=False,
+            line_count=0,
+            sealed_entries=0,
+            legacy_entries=0,
+            chain_tip=GENESIS_HASH,
+        )
+
+    raw_lines = data.splitlines(keepends=True)
+    if not data.endswith(b"\n"):
+        return _invalid_report(
+            line_count=max(0, len(raw_lines) - 1),
+            sealed_entries=0,
+            legacy_entries=0,
+            chain_tip=GENESIS_HASH,
+            line_number=len(raw_lines),
+            error="ledger ends with a truncated line (missing newline)",
+        )
+
+    previous_hash = GENESIS_HASH
+    sealed_entries = 0
+    legacy_entries = 0
+    sealed_started = False
+
+    for line_number, raw_line in enumerate(raw_lines, start=1):
+        raw_body = raw_line[:-1]
+        if raw_body.endswith(b"\r"):
+            raw_body = raw_body[:-1]
+        if not raw_body.strip():
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="blank ledger rows are not allowed",
+            )
+        try:
+            record = _parse_json_object(raw_body, line_number)
+        except LedgerIntegrityError as exc:
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error=str(exc),
+            )
+
+        present = _INTEGRITY_FIELDS.intersection(record)
+        if not present:
+            if sealed_started:
+                return _invalid_report(
+                    line_count=line_number - 1,
+                    sealed_entries=sealed_entries,
+                    legacy_entries=legacy_entries,
+                    chain_tip=previous_hash,
+                    line_number=line_number,
+                    error="legacy unsealed rows may not follow sealed rows",
+                )
+            legacy_entries += 1
+            previous_hash = _legacy_anchor(raw_line)
+            continue
+
+        if present != _INTEGRITY_FIELDS:
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="incomplete ledger integrity metadata",
+            )
+        version = record.get("integrity_version")
+        sequence = record.get("integrity_sequence")
+        claimed_previous = record.get("previous_hash")
+        claimed_entry_hash = record.get("entry_hash")
+        if isinstance(version, bool) or not isinstance(version, int) or version != INTEGRITY_VERSION:
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error=f"unsupported integrity version: {version!r}",
+            )
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence != line_number:
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="integrity sequence does not match physical ledger row",
+            )
+        if not isinstance(claimed_previous, str) or not hmac.compare_digest(
+            claimed_previous, previous_hash
+        ):
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="previous_hash does not match the preceding ledger row",
+            )
+        if not isinstance(claimed_entry_hash, str) or not _HASH_RE.fullmatch(claimed_entry_hash):
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="entry_hash must be a lowercase SHA-256 hex digest",
+            )
+        payload = {key: value for key, value in record.items() if key != "entry_hash"}
+        try:
+            expected_hash = hashlib.sha256(_canonical_json(payload)).hexdigest()
+        except LedgerIntegrityError as exc:
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error=str(exc),
+            )
+        if not hmac.compare_digest(claimed_entry_hash, expected_hash):
+            return _invalid_report(
+                line_count=line_number - 1,
+                sealed_entries=sealed_entries,
+                legacy_entries=legacy_entries,
+                chain_tip=previous_hash,
+                line_number=line_number,
+                error="entry_hash does not match ledger row content",
+            )
+        sealed_started = True
+        sealed_entries += 1
+        previous_hash = claimed_entry_hash
+
+    if legacy_entries:
+        return LedgerVerification(
+            status="legacy_unsealed",
+            chain_valid=sealed_entries > 0,
+            fully_verified=False,
+            line_count=len(raw_lines),
+            sealed_entries=sealed_entries,
+            legacy_entries=legacy_entries,
+            chain_tip=previous_hash,
+        )
+    return LedgerVerification(
+        status="verified",
+        chain_valid=True,
+        fully_verified=True,
+        line_count=len(raw_lines),
+        sealed_entries=sealed_entries,
+        legacy_entries=0,
+        chain_tip=previous_hash,
+    )
+
+
+def append_jsonl(path: str | Path, entries: Iterable[HardwareLedgerEntry]) -> int:
+    """Append a sealed batch and fsync it; refuse to extend an invalid log."""
+    batch = list(entries)
+    if not batch:
+        return 0
+    if any(not isinstance(entry, HardwareLedgerEntry) for entry in batch):
+        raise TypeError("entries must contain only HardwareLedgerEntry objects")
+
+    destination = Path(path).expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        report = verify_jsonl(destination)
+        if report.status == "invalid":
+            raise LedgerIntegrityError(
+                f"refusing to append to invalid ledger at line {report.error_line}: {report.error}"
+            )
+        previous_hash = report.chain_tip
+        sequence = report.line_count
+    else:
+        previous_hash = GENESIS_HASH
+        sequence = 0
+
+    serialized = []
+    for entry in batch:
+        sequence += 1
+        payload = entry.to_dict()
+        collision = _INTEGRITY_FIELDS.intersection(payload)
+        if collision:
+            raise LedgerIntegrityError(
+                f"entry uses reserved integrity fields: {sorted(collision)}"
+            )
+        payload.update({
+            "integrity_version": INTEGRITY_VERSION,
+            "integrity_sequence": sequence,
+            "previous_hash": previous_hash,
+        })
+        entry_hash = hashlib.sha256(_canonical_json(payload)).hexdigest()
+        sealed = {**payload, "entry_hash": entry_hash}
+        serialized.append(json.dumps(
+            sealed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ))
+        previous_hash = entry_hash
+
+    with destination.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("".join(line + "\n" for line in serialized))
+        handle.flush()
+        os.fsync(handle.fileno())
+    return len(batch)
 
 
 class ExecutionLedger:
-    """In-memory ledger with JSONL persistence (§9.2, §13)."""
+    """In-memory ledger with append-only, verifiable JSONL persistence."""
 
     def __init__(self):
         self.entries: list[HardwareLedgerEntry] = []
@@ -109,27 +465,36 @@ class ExecutionLedger:
         return entry
 
     def query(self, execution_id: str | None = None,
-              step_id: str | None = None) -> list:
+              step_id: str | None = None) -> list[HardwareLedgerEntry]:
         out = self.entries
         if execution_id is not None:
-            out = [e for e in out if e.execution_id == execution_id]
+            out = [entry for entry in out if entry.execution_id == execution_id]
         if step_id is not None:
-            out = [e for e in out if e.step_id == step_id]
+            out = [entry for entry in out if entry.step_id == step_id]
         return list(out)
 
-    # -- persistence --------------------------------------------------------------- #
     def persist_jsonl(self, path) -> int:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.writelines(entry.to_json() + "\n" for entry in self.entries)
-        return len(self.entries)
+        """Append all in-memory entries as one new sealed batch."""
+        return append_jsonl(path, self.entries)
+
+    @staticmethod
+    def verify_jsonl(path) -> LedgerVerification:
+        return verify_jsonl(path)
 
     @staticmethod
     def load_jsonl(path) -> ExecutionLedger:
+        report = verify_jsonl(path)
+        if report.status == "invalid":
+            raise LedgerIntegrityError(
+                f"ledger integrity check failed at line {report.error_line}: {report.error}",
+                line_number=report.error_line,
+            )
         ledger = ExecutionLedger()
-        with open(path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    ledger.entries.append(
-                        HardwareLedgerEntry.from_dict(json.loads(line)))
+        with Path(path).expanduser().open("rb") as handle:
+            for line_number, raw_line in enumerate(handle, start=1):
+                raw_body = raw_line[:-1]
+                if raw_body.endswith(b"\r"):
+                    raw_body = raw_body[:-1]
+                record = _parse_json_object(raw_body, line_number)
+                ledger.entries.append(HardwareLedgerEntry.from_dict(record))
         return ledger

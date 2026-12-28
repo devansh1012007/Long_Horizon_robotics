@@ -28,6 +28,7 @@ studio = ["fastapi>=0.100", "uvicorn[standard]>=0.23"]
 recovergraph-runtime = "rg_runtime.local.cli:main"
 recovergraph-robot-studio = "rg_runtime.studio_api.__main__:main"
 recovergraph-robot-compatibility = "rg_robot.cli:main"
+recovergraph-ledger = "rg_runtime.execution.cli:main"
 
 [tool.setuptools]
 packages = [
