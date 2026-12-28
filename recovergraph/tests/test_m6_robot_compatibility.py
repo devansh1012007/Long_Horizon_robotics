@@ -895,6 +895,10 @@ class TestVendorSdkAdapter:
                 "measured_width must be finite",
             ),
             (
+                GripperReading(state="open", measured_width=True),
+                "real numeric value",
+            ),
+            (
                 GripperReading(state="open", measured_width=0.09),
                 "outside profile width limits",
             ),
@@ -937,6 +941,51 @@ class TestVendorSdkAdapter:
             adapter.connect(profile)
 
         assert driver.connected is False
+
+    @pytest.mark.parametrize(
+        ("mutate", "message"),
+        [
+            (lambda state: setattr(state.joints[0], "measured", True), "real numeric value"),
+            (lambda state: setattr(state.joints[0], "commanded", "0.2"), "real numeric value"),
+            (lambda state: setattr(state.joints[0], "velocity", False), "real numeric value"),
+            (lambda state: setattr(state.joints[0], "fault", "false"), "fault flag.*boolean"),
+            (lambda state: setattr(state, "fault_active", "false"), "fault.*flags must be booleans"),
+            (lambda state: setattr(state, "emergency_stop", 1), "fault.*flags must be booleans"),
+            (lambda state: setattr(state, "timestamp", True), "timestamp must be a real numeric value"),
+        ],
+    )
+    def test_vendor_adapter_rejects_coerced_joint_state_values(self, mutate, message):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original = driver.get_robot_state
+
+        def malformed_state():
+            state = original()
+            mutate(state)
+            return state
+
+        driver.get_robot_state = malformed_state
+        adapter = VendorSdkAdapter(driver)
+
+        with pytest.raises(AdapterError, match=message):
+            adapter.connect(profile)
+
+        assert driver.connected is False
+
+    def test_vendor_move_rejects_boolean_duration_before_driver_call(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        adapter = VendorSdkAdapter(driver)
+        adapter.connect(profile)
+        try:
+            with pytest.raises(CommandRejectedError, match="real numeric value"):
+                adapter.move_to_joint_positions(
+                    {name: 0.0 for name in profile.joint_order},
+                    True,
+                )
+            assert driver.moves == []
+        finally:
+            adapter.disconnect()
 
     def test_vendor_capability_cannot_claim_feedback_without_measurements(self):
         profile = vendor_profile()
