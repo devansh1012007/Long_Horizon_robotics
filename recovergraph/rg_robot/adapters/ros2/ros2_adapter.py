@@ -13,6 +13,7 @@ import re
 import threading
 import time
 import uuid
+from numbers import Real
 from typing import Protocol
 
 from ...interfaces.robot_adapter import (
@@ -407,6 +408,8 @@ class Ros2Adapter(RobotAdapter):
                 raise CommandRejectedError("gripper command must specify open or width")
             width = spec.max_width if command.open else spec.min_width
         else:
+            if isinstance(command.width, bool) or not isinstance(command.width, Real):
+                raise CommandRejectedError("gripper width must be a numeric value")
             width = float(command.width)
         if not math.isfinite(width) or not spec.min_width <= width <= spec.max_width:
             raise CommandRejectedError("gripper width is outside profile limits")
