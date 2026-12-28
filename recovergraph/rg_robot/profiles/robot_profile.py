@@ -216,7 +216,7 @@ class RobotProfile:
                 require_camera=d.get("safety", {}).get(
                     "require_camera", True),
                 maximum_command_age_ms=d.get("safety", {}).get(
-                    "maximum_command_age_ms", 500)),
+                    "maximum_command_age_ms", 500),
                 max_joint_velocity=d.get("safety", {}).get(
                     "max_joint_velocity")),
             communication=CommunicationSpec(
