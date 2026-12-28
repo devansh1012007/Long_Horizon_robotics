@@ -54,7 +54,9 @@ TWO_LINK_URDF = """
 COLLISION_URDF = """
 <robot name="collision-test">
   <link name="base">
-    <collision name="base-sphere"><geometry><sphere radius="0.05"/></geometry></collision>
+    <collision name="base-sphere"><geometry>
+      <sphere radius="0.05"/>
+    </geometry></collision>
   </link>
   <link name="link1">
     <collision name="link1-box"><origin xyz="0 0 0.01"/>
@@ -66,7 +68,9 @@ COLLISION_URDF = """
     </geometry></collision>
   </link>
   <link name="tool">
-    <collision name="tool-sphere"><geometry><sphere radius="0.05"/></geometry></collision>
+    <collision name="tool-sphere"><geometry>
+      <sphere radius="0.05"/>
+    </geometry></collision>
   </link>
   <joint name="j1" type="revolute">
     <parent link="base"/><child link="link1"/>
@@ -238,7 +242,9 @@ class TestKinematics:
 
     def test_incomplete_collision_geometry_is_reported(self):
         source = COLLISION_URDF.replace(
-            '<collision name="tool-sphere"><geometry><sphere radius="0.05"/></geometry></collision>',
+            '<collision name="tool-sphere"><geometry>'
+            '<sphere radius="0.05"/>'
+            '</geometry></collision>',
             "",
         )
         result = inspect_self_collision(
