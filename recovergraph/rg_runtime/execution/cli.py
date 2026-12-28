@@ -69,7 +69,10 @@ def main(argv: list[str] | None = None) -> int:
             })
             return 1
 
-        ledger = ExecutionLedger.load_jsonl(args.path)
+        ledger = ExecutionLedger.load_jsonl(
+            args.path,
+            expected_chain_tip=args.expected_chain_tip,
+        )
         events = ledger.query(execution_id=args.execution_id)
         _emit({
             "replay_type": "read_only_ledger_inspection",

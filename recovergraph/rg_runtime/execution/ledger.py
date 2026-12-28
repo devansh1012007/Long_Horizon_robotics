@@ -195,9 +195,13 @@ def _parse_json_object(raw: bytes, line_number: int) -> dict:
         ) from exc
 
 
-def _legacy_anchor(raw_line: bytes) -> str:
-    """Bind a future sealed suffix to the exact bytes of a legacy prefix."""
-    return hashlib.sha256(b"recovergraph-legacy-jsonl-v1:" + raw_line).hexdigest()
+def _legacy_anchor(raw_line: bytes, previous_hash: str) -> str:
+    """Extend a rolling digest over every byte of a legacy JSONL prefix."""
+    return hashlib.sha256(
+        b"recovergraph-legacy-jsonl-v1:"
+        + bytes.fromhex(previous_hash)
+        + raw_line
+    ).hexdigest()
 
 
 def _invalid_report(
@@ -247,8 +251,8 @@ def _apply_expected_tip(
     )
 
 
-def verify_jsonl(
-    path: str | Path,
+def _verify_data(
+    data: bytes,
     *,
     expected_chain_tip: str | None = None,
 ) -> LedgerVerification:
@@ -258,7 +262,6 @@ def verify_jsonl(
     legacy prefix, the first sealed row is anchored to the exact legacy bytes;
     the report still marks the file legacy_unsealed.
     """
-    data = Path(path).expanduser().read_bytes()
     if not data:
         return _apply_expected_tip(LedgerVerification(
             status="empty",
@@ -323,7 +326,7 @@ def verify_jsonl(
                     error="legacy unsealed rows may not follow sealed rows",
                 )
             legacy_entries += 1
-            previous_hash = _legacy_anchor(raw_line)
+            previous_hash = _legacy_anchor(raw_line, previous_hash)
             continue
 
         if present != _INTEGRITY_FIELDS:
@@ -425,6 +428,16 @@ def verify_jsonl(
     return _apply_expected_tip(report, expected_chain_tip)
 
 
+
+def verify_jsonl(
+    path: str | Path,
+    *,
+    expected_chain_tip: str | None = None,
+) -> LedgerVerification:
+    """Read and verify one byte snapshot of a JSONL ledger."""
+    data = Path(path).expanduser().read_bytes()
+    return _verify_data(data, expected_chain_tip=expected_chain_tip)
+
 def append_jsonl(path: str | Path, entries: Iterable[HardwareLedgerEntry]) -> int:
     """Append a sealed batch and fsync it; refuse to extend an invalid log."""
     batch = list(entries)
@@ -517,19 +530,24 @@ class ExecutionLedger:
         return verify_jsonl(path, expected_chain_tip=expected_chain_tip)
 
     @staticmethod
-    def load_jsonl(path) -> ExecutionLedger:
-        report = verify_jsonl(path)
+    def load_jsonl(
+        path,
+        *,
+        expected_chain_tip: str | None = None,
+    ) -> ExecutionLedger:
+        """Load only the exact byte snapshot that has just passed verification."""
+        data = Path(path).expanduser().read_bytes()
+        report = _verify_data(data, expected_chain_tip=expected_chain_tip)
         if report.status == "invalid":
             raise LedgerIntegrityError(
                 f"ledger integrity check failed at line {report.error_line}: {report.error}",
                 line_number=report.error_line,
             )
         ledger = ExecutionLedger()
-        with Path(path).expanduser().open("rb") as handle:
-            for line_number, raw_line in enumerate(handle, start=1):
-                raw_body = raw_line[:-1]
-                if raw_body.endswith(b"\r"):
-                    raw_body = raw_body[:-1]
-                record = _parse_json_object(raw_body, line_number)
-                ledger.entries.append(HardwareLedgerEntry.from_dict(record))
+        for line_number, raw_line in enumerate(data.splitlines(keepends=True), start=1):
+            raw_body = raw_line[:-1]
+            if raw_body.endswith(b"\r"):
+                raw_body = raw_body[:-1]
+            record = _parse_json_object(raw_body, line_number)
+            ledger.entries.append(HardwareLedgerEntry.from_dict(record))
         return ledger

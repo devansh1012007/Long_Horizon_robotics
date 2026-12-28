@@ -256,3 +256,27 @@ def test_cli_expected_tip_detects_suffix_deletion(tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["verification"]["status"] == "invalid"
     assert "independently stored expected value" in output["verification"]["error"]
+
+
+
+def test_sealed_suffix_anchors_entire_multi_row_legacy_prefix(tmp_path):
+    path = tmp_path / "multi-legacy.jsonl"
+    first = make_entry("legacy-first").to_json()
+    second = make_entry("legacy-second").to_json()
+    path.write_text(first + "\n" + second + "\n")
+    append_jsonl(path, [make_entry("sealed-after-legacy")])
+
+    before = verify_jsonl(path)
+    assert before.status == "legacy_unsealed"
+    assert before.legacy_entries == 2
+    assert before.sealed_entries == 1
+
+    # Change only the first legacy line, preserving the later legacy line and
+    # the sealed suffix. The rolling prefix anchor must detect this edit.
+    changed_first = json.loads(first)
+    changed_first["skill"] = "edited-legacy-first"
+    rows = path.read_text().splitlines()
+    path.write_text(json.dumps(changed_first) + "\n" + rows[1] + "\n" + rows[2] + "\n")
+    report = verify_jsonl(path)
+    assert report.status == "invalid"
+    assert "previous_hash" in report.error
