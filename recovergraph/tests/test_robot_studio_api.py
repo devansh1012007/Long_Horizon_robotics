@@ -1279,8 +1279,8 @@ class TestRobotProfileInterchange:
         invalid["actuators"][0]["max_position"] = float("inf")
         response = client.post(
             "/api/v1/profiles/validate",
-            headers=headers(),
-            json={"profile": invalid},
+            headers={**headers(), "content-type": "application/json"},
+            content=json.dumps({"profile": invalid}, allow_nan=True),
         )
         assert response.status_code == 422
 
