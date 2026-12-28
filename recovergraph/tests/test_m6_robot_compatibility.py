@@ -1303,6 +1303,25 @@ class TestActuatorOutputMappers:
         with pytest.raises(ActuatorMappingError, match="finite numeric"):
             registry.encode(profile, "base_joint", 0.2, True)
 
+    def test_pwm_calibration_supports_reversed_servo_direction(self):
+        profile = load_profile()
+        registry = default_actuator_driver_registry(
+            pwm_calibration={0: (500, 2500, -1)}
+        )
+
+        low = registry.encode(profile, "base_joint", -1.2)
+        centre = registry.encode(profile, "base_joint", 0.0)
+        high = registry.encode(profile, "base_joint", 1.2)
+
+        assert low.position_value == pytest.approx(2500.0)
+        assert centre.position_value == pytest.approx(1500.0)
+        assert high.position_value == pytest.approx(500.0)
+
+    @pytest.mark.parametrize("direction", [True, False, 0, 2, "reverse"])
+    def test_pwm_calibration_rejects_invalid_direction_values(self, direction):
+        with pytest.raises(ActuatorMappingError, match="PWM direction"):
+            ServoPwmMapper(500, 2500, direction=direction)
+
     def test_default_registry_uses_each_pwm_channels_own_calibration(self):
         profile = load_profile()
         registry = default_actuator_driver_registry(
