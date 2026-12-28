@@ -936,6 +936,7 @@ class ManipulationTaskManager:
                 "execution_id": result.execution_id,
                 "verified": False,
                 "verification": verification_dict,
+                "invariant_violations": invariant_violations,
                 "observation_record_id": (
                     post.observation_record_id if post is not None else None),
                 "diagnosis": diagnosis.to_dict(),
@@ -952,6 +953,7 @@ class ManipulationTaskManager:
                 "diagnosis": diagnosis.to_dict(),
                 "recovery_decision": recovery_dict,
                 "stale_steps": stale_steps,
+                "invariant_violations": invariant_violations,
             }
             if recovery_action is not None:
                 record_recovery_failure(
