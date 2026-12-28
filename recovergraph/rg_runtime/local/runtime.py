@@ -322,6 +322,9 @@ class LocalRobotRuntime:
                      }, safety_verdict=verdict.to_dict())
         self._record(execution_id, "trajectory", LedgerStage.ACCEPTED,
                      environment, safety_verdict=verdict.to_dict())
+        # Persist the safety-approved plan before the first actuator command.
+        self._persist_ledger_slice(start_index)
+        persisted_index = len(self.ledger.entries)
         self.state_machine.transition(
             ExecutionState.EXECUTING, "independent safety supervisor approved trajectory")
 
@@ -351,6 +354,10 @@ class LocalRobotRuntime:
                     safety_verdict=verdict.to_dict(),
                     command_id=command_id,
                 )
+                # A process crash after command transmission must leave a
+                # durable record that the command was issued.
+                self._persist_ledger_slice(persisted_index)
+                persisted_index = len(self.ledger.entries)
                 final_ack = self.adapter.move_to_joint_positions(
                     target, duration_s, command_id=command_id)
                 if not final_ack.accepted or final_ack.command_id != command_id:
@@ -372,6 +379,8 @@ class LocalRobotRuntime:
                         command_id=command_id,
                         adapter_status="measured_telemetry_received",
                     )
+                self._persist_ledger_slice(persisted_index)
+                persisted_index = len(self.ledger.entries)
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeInterlockError("trajectory cancelled by operator stop")
                 if motion_guard is not None:
@@ -390,10 +399,10 @@ class LocalRobotRuntime:
                 execution_id, "trajectory", LedgerStage.COMMAND_SENT,
                 environment, failure_reason=str(exc),
             )
-            self._persist_ledger_slice(start_index)
+            self._persist_ledger_slice(persisted_index)
             raise
 
-        self._persist_ledger_slice(start_index)
+        self._persist_ledger_slice(persisted_index)
         return RuntimeExecutionResult(
             execution_id=execution_id,
             environment=environment,
