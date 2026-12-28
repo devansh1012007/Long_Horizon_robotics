@@ -638,6 +638,7 @@ class FakeVerifiedTrack:
         self.occluded_by_robot = False
         self.position = (0.10, 0.0, z)
         self.orientation = (0.0, 0.0, 0.0)
+        self.dimensions = (0.02, 0.02, 0.02)
         self.confidence = confidence
         self.last_seen = time.time()
 
@@ -1105,6 +1106,114 @@ class TestVerifiedManipulationTasks:
         assert "lift motion was withheld" in response.json()["steps"][0]["last_outcome"]["detail"]
         assert len(adapter.commands) == 1
         assert len(adapter.gripper_commands) == 1
+
+
+    def test_invariant_facts_use_current_tracks_and_gripper_telemetry(self, tmp_path):
+        client, _, registry, _ = make_manipulation_fixture([
+            FakePersistedObservation(z=0.05, record_id="obs-invariants"),
+        ], tmp_path)
+        handle = registry.get("studio-test-arm", "operator-a")
+        observation = FakePersistedObservation(z=0.05, record_id="obs-invariants")
+        support = FakeVerifiedTrack(
+            0.01, track_id="support-0")
+        support.class_name = "support"
+        support.position = (0.10, 0.0, 0.01)
+        support.dimensions = (0.10, 0.10, 0.02)
+        region = FakeVerifiedTrack(
+            0.05, track_id="bin-0")
+        region.class_name = "bin"
+        region.position = (0.10, 0.0, 0.05)
+        region.dimensions = (0.20, 0.20, 0.20)
+        observation.tracks.extend([support, region])
+
+        facts = handle.manipulation_manager._invariant_facts(
+            observation, "closed")
+        assert "holding(red_cube)" in facts
+        assert "in(red_cube,bin)" in facts
+        assert "on(red_cube,support)" in facts
+        assert "gripper_empty" not in facts
+
+        support.misses = 1
+        current_facts = handle.manipulation_manager._invariant_facts(
+            observation, "open")
+        assert "gripper_empty" in current_facts
+        assert "in(red_cube,bin)" in current_facts
+        assert "on(red_cube,support)" not in current_facts
+        assert "holding(red_cube)" not in current_facts
+
+    def test_invariant_requires_a_matching_verified_subgoal_effect(self, tmp_path):
+        client, _, _, _ = make_manipulation_fixture([
+            FakePersistedObservation(z=0.09, record_id="obs-invariant"),
+        ], tmp_path)
+        payload = {
+            "task_graph": {
+                "task_id": "place-and-preserve",
+                "goal": "Place red cube in bin and keep it there",
+                "subgoals": [{
+                    "id": "place-red",
+                    "skill": "place",
+                    "args": {"obj": "red_cube"},
+                    "pre": ["holding(red_cube)"],
+                    "eff": ["in(red_cube,bin)", "gripper_empty"],
+                }],
+                "depends_on": [],
+                "invariants": ["in(red_cube,bin) must hold until end"],
+            },
+            "step_plans": {
+                "place-red": {
+                    "skill": "place",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.0], [0.05]],
+                    },
+                    "gripper_command": {"open": True},
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.10, 0.0, 0.10, 0.0],
+                    },
+                },
+            },
+        }
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        run = registry_run = _.get("ignored") if False else None
+
+        unsupported = {
+            **payload,
+            "task_graph": {
+                **payload["task_graph"],
+                "invariants": ["pose(red_cube) must hold until end"],
+            },
+        }
+        rejected = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=unsupported,
+        )
+        assert rejected.status_code == 422
+        assert "unsupported by live camera/gripper verification" in rejected.json()["detail"]
+
+        wrong_producer = {
+            **payload,
+            "task_graph": {
+                **payload["task_graph"],
+                "invariants": ["in(blue_cube,bin) must hold until end"],
+            },
+        }
+        rejected = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=wrong_producer,
+        )
+        assert rejected.status_code == 422
+        assert "no matching subgoal effect" in rejected.json()["detail"]
 
     def test_malformed_task_plan_types_return_422_without_motion(self, tmp_path):
         client, adapter, _, _ = make_manipulation_fixture([
