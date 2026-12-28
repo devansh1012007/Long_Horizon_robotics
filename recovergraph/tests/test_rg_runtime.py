@@ -77,6 +77,28 @@ def arm_kinematics() -> Kinematics:
                                   "base", "tool"))
 
 
+def collision_arm_kinematics(
+    radius: float = 0.02,
+    *,
+    include_tool: bool = True,
+    mesh_tool: bool = False,
+) -> Kinematics:
+    source = THREE_LINK_URDF
+    for link_name in ("base", "a", "b", "c", "tool"):
+        if link_name == "tool" and not include_tool:
+            continue
+        if link_name == "tool" and mesh_tool:
+            shape = '<mesh filename="package://test/tool.stl"/>'
+        else:
+            shape = f'<sphere radius="{radius}"/>'
+        link = (
+            f'<link name="{link_name}"><collision name="{link_name}-collision">'
+            f'<geometry>{shape}</geometry></collision></link>'
+        )
+        source = source.replace(f'<link name="{link_name}"/>', link)
+    return Kinematics(build_chain(parse_urdf(source), "base", "tool"))
+
+
 def make_supervisor() -> ArticulatedSafetySupervisor:
     return ArticulatedSafetySupervisor(arm_profile(),
                                        kinematics=arm_kinematics())
@@ -156,6 +178,53 @@ class TestArticulatedSafetySupervisor:
         for key in ("accepted", "reason", "violations",
                     "checked_profile_version", "checked_calibration_version"):
             assert key in d
+
+
+    def test_no_collision_geometry_is_explicitly_not_evaluated(self):
+        traj = plan_move(ZERO, {**ZERO, "base_joint": 0.3})
+        verdict = make_supervisor().review_trajectory(traj, now=10.0)
+        warning = next(
+            item for item in verdict.violations
+            if item["check"] == "self_collision"
+        )
+        assert "not_evaluated" in warning["detail"]
+        assert verdict.accepted
+
+    def test_non_adjacent_link_self_collision_blocks_motion(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.08),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision"
+        assert "link base" in verdict.violations[0]["detail"]
+
+    def test_partial_collision_model_fails_closed(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.02, include_tool=False),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_incomplete"
+        assert "tool" in verdict.violations[0]["detail"]
+
+    def test_mesh_collision_model_fails_closed(self):
+        traj = plan_move(ZERO, ZERO)
+        supervisor = ArticulatedSafetySupervisor(
+            arm_profile(),
+            kinematics=collision_arm_kinematics(0.02, mesh_tool=True),
+            clearance_margin_m=0.01,
+        )
+        verdict = supervisor.review_trajectory(traj, now=10.0)
+        assert not verdict.accepted
+        assert verdict.reason == "self_collision_geometry_incomplete"
+        assert "tool/tool-collision:mesh" in verdict.violations[0]["detail"]
 
 
 # --------------------------------------------------------------------------- #
