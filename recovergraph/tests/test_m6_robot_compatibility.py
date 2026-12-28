@@ -33,7 +33,7 @@ from rg_robot.interfaces.robot_adapter import (
 )
 from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.registry import default_registry
-from rg_runtime.local import LocalRobotRuntime
+from rg_runtime.local import LocalRobotRuntime, RuntimeInterlockError
 
 
 RECOVERGRAPH = Path(__file__).resolve().parents[1]
@@ -544,6 +544,25 @@ class TestVendorSdkAdapter:
             runtime.disconnect()
 
         assert driver.connected is False
+
+    def test_local_runtime_rejects_future_dated_vendor_telemetry(self):
+        profile = vendor_profile()
+        driver = FakeVendorDriver()
+        original_state = driver.get_robot_state
+
+        def future_state():
+            state = original_state()
+            state.timestamp = time.time() + 5.0
+            return state
+
+        driver.get_robot_state = future_state
+        runtime = LocalRobotRuntime(profile, VendorSdkAdapter(driver))
+        runtime.connect()
+        try:
+            with pytest.raises(RuntimeInterlockError, match="from the future"):
+                runtime._require_fresh_telemetry()
+        finally:
+            runtime.disconnect()
 
     def test_vendor_driver_rejects_unscoped_adapter_identity(self):
         profile = vendor_profile()
