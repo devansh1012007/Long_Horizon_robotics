@@ -85,6 +85,7 @@ class TaskRun:
     loop_guard: dict = field(default_factory=dict)
     invariant_sources: dict[str, str] = field(default_factory=dict)
     active_invariants: set[str] = field(default_factory=set)
+    violated_invariants: set[str] = field(default_factory=set)
     last_failure: dict | None = None
 
 
@@ -378,6 +379,11 @@ class ManipulationTaskManager:
         predicate = invariant[:-len(suffix)].strip()
         if not predicate:
             raise ManipulationTaskError("task invariant predicate is empty")
+        if ("(" in predicate or ")" in predicate) and (
+            predicate.count("(") != 1 or predicate.count(")") != 1
+            or not predicate.endswith(")")
+        ):
+            raise ManipulationTaskError(f"task invariant predicate {predicate!r} is malformed")
         head, args = pred_parts(predicate)
         valid = (
             (head == "gripper_empty" and not args)
@@ -497,6 +503,11 @@ class ManipulationTaskManager:
         try:
             raw_subgoals = graph_data.get("subgoals", [])
             raw_edges = graph_data.get("depends_on", [])
+            raw_invariants = graph_data.get("invariants", [])
+            if not isinstance(raw_invariants, list) or not all(
+                isinstance(value, str) for value in raw_invariants
+            ):
+                raise ManipulationTaskError("task graph invariants must be a list of strings")
             if not isinstance(raw_subgoals, list) or len(raw_subgoals) > self.max_task_subgoals:
                 raise ManipulationTaskError(
                     f"task graph must contain at most {self.max_task_subgoals} subgoals")
@@ -643,6 +654,7 @@ class ManipulationTaskManager:
                             if state.status == "stale"],
             "last_failure": run.last_failure,
             "active_invariants": sorted(run.active_invariants),
+            "violated_invariants": sorted(run.violated_invariants),
             "invariants": list(run.graph.invariants),
         }
         if include_graph:
@@ -1009,6 +1021,7 @@ class ManipulationTaskManager:
                         self._invariant_facts(pre, pre_gripper_state),
                     )
                     if invariant_violations:
+                        run.violated_invariants.update(invariant_violations)
                         for invariant in invariant_violations:
                             source_id = run.invariant_sources[invariant]
                             source_state = run.steps[source_id]
@@ -1202,8 +1215,11 @@ class ManipulationTaskManager:
                 candidate_active_invariants,
             )
             if invariant_violations:
+                run.violated_invariants.update(invariant_violations)
                 verified = False
                 verification_dict["verified"] = False
+            elif verified:
+                run.violated_invariants.difference_update(candidate_active_invariants)
                 verification_dict["reason"] = "task_invariant_violation"
                 verification_dict["invariant_violations"] = invariant_violations
             elif verified:
@@ -1389,6 +1405,7 @@ class ManipulationTaskManager:
                 candidate_active_invariants,
             )
             if invariant_violations:
+                run.violated_invariants.update(invariant_violations)
                 verification_dict["verified"] = False
                 verification_dict["reason"] = "task_invariant_violation"
                 verification_dict["invariant_violations"] = invariant_violations
@@ -1412,6 +1429,7 @@ class ManipulationTaskManager:
             )
             if verification_dict["verified"] and observation.observation_record_id is not None:
                 run.active_invariants = candidate_active_invariants
+                run.violated_invariants.difference_update(candidate_active_invariants)
                 state.status = "verified"
             else:
                 state.status = "recovery_required"
