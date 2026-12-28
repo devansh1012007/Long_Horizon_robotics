@@ -1221,6 +1221,145 @@ class TestVerifiedManipulationTasks:
         assert rejected.status_code == 422
         assert "no matching subgoal effect" in rejected.json()["detail"]
 
+    def test_later_step_cannot_break_established_camera_invariant(self, tmp_path):
+        pre_place_red = FakeVerifiedTrack(0.10, track_id="red-0")
+        bin_track = FakeVerifiedTrack(0.10, track_id="bin-0")
+        bin_track.class_name = "bin"
+        bin_track.dimensions = (0.20, 0.20, 0.20)
+
+        post_place_red = FakeVerifiedTrack(0.10, track_id="red-0")
+        post_place_bin = FakeVerifiedTrack(0.10, track_id="bin-0")
+        post_place_bin.class_name = "bin"
+        post_place_bin.dimensions = (0.20, 0.20, 0.20)
+
+        pre_move_red = FakeVerifiedTrack(0.10, track_id="red-0")
+        pre_move_bin = FakeVerifiedTrack(0.10, track_id="bin-0")
+        pre_move_bin.class_name = "bin"
+        pre_move_bin.dimensions = (0.20, 0.20, 0.20)
+        pre_move_blue = FakeVerifiedTrack(0.10, track_id="blue-0")
+        pre_move_blue.class_name = "blue_cube"
+
+        post_move_red = FakeVerifiedTrack(0.10, track_id="red-0")
+        post_move_red.position = (0.40, 0.0, 0.10)
+        post_move_bin = FakeVerifiedTrack(0.10, track_id="bin-0")
+        post_move_bin.class_name = "bin"
+        post_move_bin.dimensions = (0.20, 0.20, 0.20)
+        post_move_blue = FakeVerifiedTrack(0.10, track_id="blue-0")
+        post_move_blue.class_name = "blue_cube"
+        post_move_blue.position = (0.30, 0.0, 0.10)
+
+        def observation(record_id, tracks):
+            result = FakePersistedObservation(z=0.10, record_id=record_id)
+            result.tracks = tracks
+            result.detections = [
+                SimpleNamespace(
+                    object_id=track.track_id,
+                    position=track.position,
+                    dimensions=track.dimensions,
+                )
+                for track in tracks
+            ]
+            return result
+
+        client, adapter, registry, session_id = make_manipulation_fixture([
+            observation("obs-before-place", [pre_place_red, bin_track]),
+            observation("obs-after-place", [post_place_red, post_place_bin]),
+            observation("obs-before-move", [pre_move_red, pre_move_bin, pre_move_blue]),
+            observation("obs-after-move", [post_move_red, post_move_bin, post_move_blue]),
+        ], tmp_path)
+        adapter.gripper_state = "closed"
+        payload = {
+            "task_graph": {
+                "task_id": "place-then-move",
+                "goal": "Place red in bin and preserve it while moving blue",
+                "subgoals": [
+                    {
+                        "id": "place-red",
+                        "skill": "place",
+                        "args": {"obj": "red_cube"},
+                        "pre": ["holding(red_cube)"],
+                        "eff": ["in(red_cube,bin)", "gripper_empty"],
+                    },
+                    {
+                        "id": "move-blue",
+                        "skill": "move",
+                        "args": {"obj": "blue_cube"},
+                        "pre": ["in(red_cube,bin)", "gripper_empty"],
+                        "eff": ["pose(blue_cube)"],
+                    },
+                ],
+                "depends_on": [
+                    ["place-red", "move-blue", ["in(red_cube,bin)", "gripper_empty"]]
+                ],
+                "invariants": ["in(red_cube,bin) must hold until end"],
+            },
+            "step_plans": {
+                "place-red": {
+                    "skill": "place",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.0], [0.05]],
+                    },
+                    "gripper_command": {"open": True},
+                    "expected_effect": {
+                        "object_id": "red-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.10, 0.0, 0.10, 0.0],
+                    },
+                },
+                "move-blue": {
+                    "skill": "move",
+                    "trajectory": {
+                        "joint_names": ["joint_1"],
+                        "times": [0.0, 1.0],
+                        "positions": [[0.05], [0.10]],
+                    },
+                    "expected_effect": {
+                        "object_id": "blue-0",
+                        "predicate": "object_at_pose",
+                        "target_pose": [0.30, 0.0, 0.10, 0.0],
+                    },
+                },
+            },
+        }
+        created = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+
+        placed = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/place-red/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert placed.status_code == 200, placed.text
+        assert placed.json()["steps"][0]["status"] == "verified"
+        assert placed.json()["active_invariants"] == [
+            "in(red_cube,bin) must hold until end"
+        ]
+        assert len(adapter.commands) == 1
+        assert len(adapter.gripper_commands) == 1
+        assert adapter.gripper_state == "open"
+
+        moved = client.post(
+            f"/api/v1/robots/studio-test-arm/tasks/{task_id}/steps/move-blue/execute",
+            headers=headers(),
+            json={"session_id": session_id, "explicit_confirmation": True},
+        )
+        assert moved.status_code == 200, moved.text
+        steps = {step["step_id"]: step for step in moved.json()["steps"]}
+        assert steps["move-blue"]["status"] == "recovery_required"
+        assert steps["place-red"]["status"] == "stale"
+        assert "in(red_cube,bin) must hold until end" in (
+            steps["move-blue"]["last_outcome"]["invariant_violations"]
+        )
+        assert "place-red" in moved.json()["stale_steps"]
+        assert len(adapter.commands) == 2
+
     def test_malformed_task_plan_types_return_422_without_motion(self, tmp_path):
         client, adapter, _, _ = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
