@@ -193,7 +193,8 @@ class TelemetrySample:
     extras: dict = field(default_factory=dict)
 
     def age(self, now: float) -> float:
-        return max(0.0, now - self.state.timestamp)
+        """Return signed sample age; negative values identify future timestamps."""
+        return float(now) - float(self.state.timestamp)
 
 
 def positions_match_profile(positions: dict, joint_order: list) -> None:
