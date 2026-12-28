@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .mesh_resources import MeshResourceError, MeshResourceResolver
+
 MOVABLE_TYPES = ("revolute", "continuous", "prismatic")
 
 
@@ -25,6 +27,15 @@ class UrdfCollision:
     origin_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
     origin_rpy: tuple[float, float, float] = (0.0, 0.0, 0.0)
     mesh_filename: str | None = None
+    mesh_center_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    mesh_radius_m: float | None = None
+
+    @property
+    def bounding_center(self) -> tuple[float, float, float]:
+        """Center of the conservative local-frame proxy sphere."""
+        if self.geometry_type == "mesh":
+            return self.mesh_center_xyz
+        return (0.0, 0.0, 0.0)
 
     @property
     def bounding_radius(self) -> float | None:
@@ -40,6 +51,8 @@ class UrdfCollision:
             return math.hypot(radius, length / 2.0)
         if self.geometry_type == "box":
             return math.sqrt(sum((side / 2.0) ** 2 for side in self.dimensions))
+        if self.geometry_type == "mesh":
+            return self.mesh_radius_m
         return None
 
 
@@ -134,6 +147,7 @@ def _parse_link_collision(
     link_name: str,
     element: ET.Element,
     index: int,
+    mesh_resolver: MeshResourceResolver | None = None,
 ) -> UrdfCollision:
     origins = element.findall("origin")
     if len(origins) > 1:
@@ -167,6 +181,8 @@ def _parse_link_collision(
     primitive = primitives[0]
     kind = primitive.tag
     mesh_filename = None
+    mesh_center_xyz = (0.0, 0.0, 0.0)
+    mesh_radius_m = None
 
     if kind == "sphere":
         try:
@@ -194,6 +210,15 @@ def _parse_link_collision(
             raise UrdfError("mesh collision requires a non-empty filename")
         scale = primitive.get("scale", "1 1 1")
         dimensions = _finite_floats(scale, 3)
+        if mesh_resolver is not None:
+            try:
+                bounds = mesh_resolver.load_bounds(mesh_filename, dimensions)
+            except MeshResourceError as exc:
+                raise UrdfError(
+                    f"link {link_name!r} collision {index} mesh could not be loaded: {exc}"
+                ) from exc
+            mesh_center_xyz = bounds.center_xyz
+            mesh_radius_m = bounds.radius_m
 
     if not all(math.isfinite(value) and value > 0 for value in dimensions):
         raise UrdfError(
@@ -207,17 +232,64 @@ def _parse_link_collision(
         origin_xyz=xyz,
         origin_rpy=rpy,
         mesh_filename=mesh_filename,
+        mesh_center_xyz=mesh_center_xyz,
+        mesh_radius_m=mesh_radius_m,
     )
 
 
-def parse_urdf(source: str | Path) -> list[UrdfJoint]:
-    """Parse joints and preserve collision primitives for links in the model."""
+def _source_path(source: str | Path) -> Path | None:
+    """Return the source file path when URDF input is filesystem-backed."""
+    if isinstance(source, Path):
+        return source.expanduser()
+    if isinstance(source, str) and not source.lstrip().startswith("<"):
+        candidate = Path(source).expanduser()
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            return None
+    return None
+
+
+def parse_urdf(
+    source: str | Path,
+    *,
+    mesh_resource_root: str | Path | None = None,
+    package_dirs: dict[str, str | Path] | None = None,
+    max_mesh_file_bytes: int = 64 * 1024 * 1024,
+    max_mesh_vertices: int = 1_000_000,
+    max_mesh_faces: int = 500_000,
+) -> list[UrdfJoint]:
+    """Parse a URDF and optionally resolve its local mesh collision assets.
+
+    A filesystem URDF resolves relative mesh paths beneath its own directory.
+    XML-string inputs need mesh_resource_root for relative paths. package://
+    assets require an explicit package_dirs allow-list. Without a resolver,
+    mesh declarations remain unresolved and collision checking fails closed.
+    """
+    source_path = _source_path(source)
     try:
-        root = ET.fromstring(_source_text(source))
+        source_text = _source_text(source)
+        root = ET.fromstring(source_text)
     except (ET.ParseError, UnicodeError) as exc:
         raise UrdfError(f"invalid URDF XML: {exc}") from exc
     if root.tag != "robot":
         raise UrdfError("URDF root element must be <robot>")
+
+    try:
+        resolver = None
+        base_dir = source_path.resolve().parent if source_path is not None else None
+        if base_dir is not None or mesh_resource_root is not None or package_dirs:
+            resolver = MeshResourceResolver(
+                base_dir=base_dir,
+                mesh_resource_root=mesh_resource_root,
+                package_dirs=package_dirs,
+                max_file_bytes=max_mesh_file_bytes,
+                max_vertices=max_mesh_vertices,
+                max_faces=max_mesh_faces,
+            )
+    except MeshResourceError as exc:
+        raise UrdfError(f"invalid mesh resource configuration: {exc}") from exc
 
     link_collisions: dict[str, list[UrdfCollision]] = {}
     for link in root.findall("link"):
@@ -227,7 +299,7 @@ def parse_urdf(source: str | Path) -> list[UrdfJoint]:
         if link_name in link_collisions:
             raise UrdfError(f"duplicate link name {link_name!r}")
         entries = [
-            _parse_link_collision(link_name, collision, index)
+            _parse_link_collision(link_name, collision, index, resolver)
             for index, collision in enumerate(link.findall("collision"))
         ]
         link_collisions[link_name] = entries
@@ -324,6 +396,23 @@ def load_chain(
     source: str | Path,
     base_link: str,
     tool_link: str,
+    *,
+    mesh_resource_root: str | Path | None = None,
+    package_dirs: dict[str, str | Path] | None = None,
+    max_mesh_file_bytes: int = 64 * 1024 * 1024,
+    max_mesh_vertices: int = 1_000_000,
+    max_mesh_faces: int = 500_000,
 ) -> UrdfChain:
-    """Parse a URDF file or XML string and return its base-to-tool chain."""
-    return build_chain(parse_urdf(source), base_link, tool_link)
+    """Parse a URDF and return its base-to-tool chain with bounded mesh assets."""
+    return build_chain(
+        parse_urdf(
+            source,
+            mesh_resource_root=mesh_resource_root,
+            package_dirs=package_dirs,
+            max_mesh_file_bytes=max_mesh_file_bytes,
+            max_mesh_vertices=max_mesh_vertices,
+            max_mesh_faces=max_mesh_faces,
+        ),
+        base_link,
+        tool_link,
+    )
