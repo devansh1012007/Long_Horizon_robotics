@@ -50,7 +50,7 @@ class LeaseManager:
                 "(§11.2 single-operator lease)")
         lease = ControlLease(
             user_id=user_id, robot_id=robot_id,
-            session_id=session_id or f"sess-{uuid.uuid4().hex[:8]}",
+            session_id=session_id or f"sess-{uuid.uuid4().hex}",
             mode=mode, granted_at=time.time())
         lease.expires_at = lease.granted_at + (ttl_s or self.default_ttl_s)
         lease.last_heartbeat = lease.granted_at

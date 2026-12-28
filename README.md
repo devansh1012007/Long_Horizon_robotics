@@ -82,17 +82,27 @@ flowchart LR
 | `docker-compose.yml` | Multi-service local stack |
 | `scripts/` | Engine smoke check and full-stack end-to-end workflow |
 | `firmware/` | Reference ESP32 controller firmware (protocol skeleton, Milestone 2) |
-| `apps/robot-studio/` | Dedicated robot-operator application scaffold (Milestone 4) |
+| `apps/robot-studio/` | Dedicated Robot Studio operator application and frontend features (Milestone 4) |
 
-## Robotics platform (proposed)
+## Robotics platform
 
-Beyond the research console, RecoverGraph is growing a hardware-agnostic
-robotics platform ([spec v0.1](recovergraph/docs/specs/robotics-platform-v0.1.md),
-[ADRs 007-016](recovergraph/docs/adr/)): robot adapters and profiles,
-ESP32 control, camera perception and calibration, motion planning, an
-independent articulated safety supervisor, and a dedicated Robot Studio
-operator app. The research engine, recovery algorithms and published
-results stay untouched — hardware and simulation stay strictly separated.
+The robotics platform is being built alongside the research console, without
+changing the published recovery algorithms or evaluation path. The work is
+tracked against the [platform spec v0.1](recovergraph/docs/specs/robotics-platform-v0.1.md)
+and [ADRs 007–016](recovergraph/docs/adr/).
+
+The separate **Robot Studio** operator workspace is available at
+[`/studio`](http://localhost:3000/studio) when the local gateway and an
+authorized runtime are configured. It provides account-scoped robot
+inspection, camera/perception status, planar calibration, profile-derived
+articulated visualization, exclusive control leases and short, safety-reviewed
+joint jog requests. See the [Robot Studio setup and safety guide](apps/robot-studio/README.md).
+
+Robot Studio does not fabricate telemetry or claim hardware validation.
+Physical jog requires the local runtime's commissioning, telemetry, feedback,
+camera and safety interlocks to pass. Open-loop physical control without
+measured joint feedback is blocked. Tasks, autonomous execution, Cartesian
+motion and gripper actuation remain planned work.
 
 | Package | Role |
 |---|---|
