@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -32,6 +33,28 @@ from rg_runtime.local.runtime import RuntimeInterlockError, RuntimeStateError
 
 class ManipulationTaskError(ValueError):
     """A task, step, lease state or execution transition is invalid."""
+
+
+def _finite_task_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ManipulationTaskError(f"{label} must be a real numeric value")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ManipulationTaskError(f"{label} must be finite")
+    return number
+
+
+def _profile_gripper_width(value, spec, *, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ManipulationTaskError(f"{label} must be a numeric width")
+    width = float(value)
+    if (
+        not math.isfinite(width)
+        or spec is None
+        or not spec.min_width <= width <= spec.max_width
+    ):
+        raise ManipulationTaskError(f"{label} is invalid or outside profile limits")
+    return width
 
 
 class _CancellationToken:
@@ -145,10 +168,17 @@ class ManipulationTaskManager:
 
     @staticmethod
     def _finite_vector(values, length: int, label: str) -> tuple[float, ...]:
-        array = np.asarray(values, dtype=float)
-        if array.shape != (length,) or not np.all(np.isfinite(array)):
+        try:
+            raw = np.asarray(values, dtype=object)
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(
+                f"{label} must contain {length} real numeric values"
+            ) from exc
+        if raw.shape != (length,):
             raise ManipulationTaskError(f"{label} must contain {length} finite values")
-        return tuple(float(v) for v in array)
+        return tuple(
+            _finite_task_number(value, label) for value in raw
+        )
 
     def _trajectory(self, raw: dict, *, label: str) -> JointTrajectory:
         if not isinstance(raw, dict):
@@ -164,18 +194,39 @@ class ManipulationTaskManager:
         if len(times) < 2 or len(times) > self.max_trajectory_points or len(times) != len(positions):
             raise ManipulationTaskError(
                 f"{label} trajectory must contain 2..{self.max_trajectory_points} paired points")
-        t = np.asarray(times, dtype=float)
-        q = np.asarray(positions, dtype=float)
-        if t.ndim != 1 or not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
-            raise ManipulationTaskError(f"{label} times must be finite and strictly increasing")
+        try:
+            raw_times = np.asarray(times, dtype=object)
+            raw_positions = np.asarray(positions, dtype=object)
+        except (TypeError, ValueError) as exc:
+            raise ManipulationTaskError(
+                f"{label} trajectory arrays must be rectangular"
+            ) from exc
+        if raw_times.ndim != 1:
+            raise ManipulationTaskError(f"{label} times must be a one-dimensional array")
+        if raw_positions.shape != (len(raw_times), len(names)):
+            raise ManipulationTaskError(
+                f"{label} positions must be a points-by-joints matrix")
+        t = np.asarray(
+            [_finite_task_number(value, f"{label} time") for value in raw_times],
+            dtype=float,
+        )
+        q = np.asarray(
+            [
+                [
+                    _finite_task_number(value, f"{label} joint position")
+                    for value in row
+                ]
+                for row in raw_positions
+            ],
+            dtype=float,
+        )
+        if np.any(np.diff(t) <= 0):
+            raise ManipulationTaskError(f"{label} times must be strictly increasing")
         if abs(float(t[0])) > 1e-9:
             raise ManipulationTaskError(f"{label} trajectory must start at t=0")
         if float(t[-1]) > self.max_trajectory_duration_s:
             raise ManipulationTaskError(
                 f"{label} trajectory exceeds {self.max_trajectory_duration_s:.1f}s")
-        if q.shape != (len(t), len(names)) or not np.all(np.isfinite(q)):
-            raise ManipulationTaskError(
-                f"{label} positions must be a finite points-by-joints matrix")
         try:
             return JointTrajectory(names, t, q)
         except (TypeError, ValueError) as exc:
@@ -200,12 +251,16 @@ class ManipulationTaskManager:
             raise ManipulationTaskError("expected_effect.predicate is unsupported")
         target_pose = self._finite_vector(
             expected.get("target_pose", ()), 4, "expected_effect.target_pose")
-        tolerance = float(expected.get("tolerance_m", 0.02))
-        lift_height = float(expected.get("lift_height_m", 0.05))
-        if not math.isfinite(tolerance) or tolerance <= 0:
+        tolerance = _finite_task_number(
+            expected.get("tolerance_m", 0.02),
+            "expected_effect.tolerance_m",
+        )
+        lift_height = _finite_task_number(
+            expected.get("lift_height_m", 0.05),
+            "expected_effect.lift_height_m",
+        )
+        if tolerance <= 0:
             raise ManipulationTaskError("expected_effect.tolerance_m must be positive")
-        if not math.isfinite(lift_height):
-            raise ManipulationTaskError("expected_effect.lift_height_m must be finite")
         if predicate == "object_lifted" and lift_height <= 0:
             raise ManipulationTaskError("lift_height_m must be positive")
         object_class = subgoal.args.get("obj")
@@ -261,17 +316,17 @@ class ManipulationTaskManager:
                     raise ManipulationTaskError("gripper_command must specify one boolean open value or one width")
                 gripper_command = GripperCommand(open=gripper_raw["open"])
             elif "width" in gripper_raw:
-                width = float(gripper_raw["width"])
-                if not math.isfinite(width):
-                    raise ManipulationTaskError("gripper command width must be finite")
+                width = _profile_gripper_width(
+                    gripper_raw["width"],
+                    self.runtime.profile.gripper,
+                    label="gripper command width",
+                )
                 gripper_command = GripperCommand(width=width)
             else:
                 raise ManipulationTaskError("gripper_command requires open or width")
             spec = self.runtime.profile.gripper
             if spec is None:
                 raise ManipulationTaskError("robot profile has no configured gripper")
-            if gripper_command.width is not None and not spec.min_width <= gripper_command.width <= spec.max_width:
-                raise ManipulationTaskError("gripper command width is outside the robot profile limits")
         if subgoal.skill == "pick" and object_class:
             if gripper_command is None:
                 raise ManipulationTaskError("pick step requires an explicit gripper close command")
@@ -349,11 +404,11 @@ class ManipulationTaskManager:
             if "open" in definition and isinstance(definition["open"], bool) and "width" not in definition:
                 recovery_gripper_commands[action] = GripperCommand(open=definition["open"])
             elif "width" in definition and "open" not in definition:
-                width = float(definition["width"])
-                if not math.isfinite(width) or self.runtime.profile.gripper is None or not (
-                    self.runtime.profile.gripper.min_width <= width <= self.runtime.profile.gripper.max_width
-                ):
-                    raise ManipulationTaskError("recovery gripper width is invalid or outside profile limits")
+                width = _profile_gripper_width(
+                    definition["width"],
+                    self.runtime.profile.gripper,
+                    label="recovery gripper width",
+                )
                 recovery_gripper_commands[action] = GripperCommand(width=width)
             else:
                 raise ManipulationTaskError("recovery gripper command must specify open or width")

@@ -31,8 +31,8 @@ class TelemetryBuffer:
         latest = self.latest()
         if latest is None:
             return True
-        return latest.age(now if now is not None else time.time()) > \
-            self.stale_after_s
+        age = latest.age(now if now is not None else time.time())
+        return not (0 <= age <= self.stale_after_s)
 
     def snapshot(self) -> list:
         return list(self._buffer)

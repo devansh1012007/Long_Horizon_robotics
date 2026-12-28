@@ -1,8 +1,12 @@
 name: CI
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "phase/**"]
   pull_request:
 
 jobs:

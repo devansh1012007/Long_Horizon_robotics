@@ -63,5 +63,15 @@ def default_registry() -> AdapterRegistry:
                         "rg_robot.adapters.esp32.esp32_adapter",
                         fromlist=["Esp32RobotAdapter"]
                     ).Esp32RobotAdapter(*a, **k))
+        reg.register("ros2",
+                    lambda *a, **k: __import__(
+                        "rg_robot.adapters.ros2.ros2_adapter",
+                        fromlist=["Ros2Adapter"]
+                    ).Ros2Adapter(*a, **k))
+        reg.register("vendor_sdk",
+                    lambda driver, *a, **k: __import__(
+                        "rg_robot.adapters.vendor.adapter",
+                        fromlist=["VendorSdkAdapter"]
+                    ).VendorSdkAdapter(driver, *a, **k))
         _DEFAULT_REGISTRY = reg
     return _DEFAULT_REGISTRY

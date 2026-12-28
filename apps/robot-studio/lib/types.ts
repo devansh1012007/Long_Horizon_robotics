@@ -239,3 +239,44 @@ export type ManipulationTask = {
   violated_invariants: string[];
   task_graph?: Record<string, unknown>;
 };
+
+
+export type RobotProfileDocument = Record<string, unknown>;
+
+export type CompatibilityIssue = {
+  code: string;
+  message: string;
+  severity: "blocker" | "warning" | string;
+};
+
+export type RobotCompatibilityReport = {
+  robot_id: string;
+  adapter_key: string;
+  environment: string;
+  status: "ready" | "limited" | "blocked" | "unverified" | string;
+  motion_ready: boolean;
+  gripper_ready: boolean;
+  features: Record<string, boolean>;
+  blockers: CompatibilityIssue[];
+  warnings: CompatibilityIssue[];
+  checks: CompatibilityIssue[];
+};
+
+export type RobotProfileExport = {
+  profile: RobotProfileDocument;
+  json: string;
+  yaml: string;
+  compatibility: RobotCompatibilityReport;
+  read_only: boolean;
+};
+
+export type RobotProfileValidation = {
+  valid: boolean;
+  profile: RobotProfileDocument;
+  profile_id: string;
+  adapter: string;
+  joint_count: number;
+  coordinate_convention: Record<string, string>;
+  activation: "host_configuration_required" | string;
+  message: string;
+};

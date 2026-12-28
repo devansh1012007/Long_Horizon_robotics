@@ -12,12 +12,15 @@ import math
 import os
 import threading
 import time
+from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from rg_perception.calibration import CalibrationError, CalibrationWizard
+from rg_robot.compatibility import build_compatibility_report
+from rg_robot.profiles.robot_profile import RobotProfile, RobotProfileError
 from rg_robot.trajectory.joint_trajectory import JointTrajectory
 from rg_runtime.local.runtime import RuntimeInterlockError
 from rg_runtime.safety.articulated_supervisor import SceneSnapshot
@@ -68,6 +71,11 @@ class PlanarCalibrationRequest(BaseModel):
 class TaskCreateRequest(BaseModel):
     task_graph: dict
     step_plans: dict[str, dict]
+
+
+class ProfileValidationRequest(BaseModel):
+    profile: dict | None = None
+    profile_yaml: str | None = Field(default=None, min_length=1, max_length=64 * 1024)
 
 
 class TaskStepRequest(BaseModel):
@@ -461,6 +469,76 @@ def create_app(registry: RobotStudioRegistry, *, gateway_token: str | None = Non
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             handle.armed_session_id = None
         return {"stopped": True, "physical_estop": False}
+
+    @app.post("/api/v1/profiles/validate")
+    def validate_imported_profile(
+        payload: ProfileValidationRequest,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        if not registry.is_authorized_user(operator):
+            raise HTTPException(status_code=401, detail="trusted application operator required")
+        if (payload.profile is None) == (payload.profile_yaml is None):
+            raise HTTPException(
+                status_code=422,
+                detail="provide exactly one of profile (JSON object) or profile_yaml",
+            )
+        try:
+            profile = (
+                RobotProfile.from_yaml_string(payload.profile_yaml)
+                if payload.profile_yaml is not None
+                else RobotProfile.from_dict(payload.profile)
+            )
+        except (RobotProfileError, TypeError, ValueError, KeyError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "valid": True,
+            "profile": profile.to_dict(),
+            "profile_id": profile.robot.id,
+            "adapter": profile.robot.adapter,
+            "joint_count": len(profile.joint_order),
+            "coordinate_convention": profile.coordinate_convention.to_dict(),
+            "activation": "host_configuration_required",
+            "message": (
+                "Profile is structurally valid. This endpoint does not activate it, "
+                "change a live runtime, inspect a user-supplied URDF path, or approve commissioning."
+            ),
+        }
+
+    @app.get("/api/v1/robots/{robot_id}/profile")
+    def export_robot_profile(
+        robot_id: str,
+        operator: str = Header(alias="X-RG-Operator-ID"),
+        gateway_token: str = Header(alias="X-RG-Gateway-Token"),
+    ):
+        if not hmac.compare_digest(gateway_token, app.state.robot_studio.token):
+            raise HTTPException(status_code=401, detail="trusted application gateway required")
+        handle = handle_for(robot_id, operator)
+        profile = handle.runtime.profile
+        capabilities = None
+        try:
+            if handle.runtime.diagnostics().get("connected"):
+                capabilities = handle.runtime.adapter.get_capabilities()
+        except Exception:
+            capabilities = None
+        compatibility = build_compatibility_report(
+            profile,
+            capabilities,
+            environment=handle.runtime.environment,
+            model_path_base=Path.cwd(),
+            validated_chain=(
+                handle.kinematics.chain if handle.kinematics is not None else None
+            ),
+        )
+        return {
+            "profile": profile.to_dict(),
+            "json": profile.to_json(),
+            "yaml": profile.to_yaml_string(),
+            "compatibility": compatibility.to_dict(),
+            "read_only": True,
+        }
 
     @app.get("/api/v1/robots/{robot_id}/tasks")
     def list_manipulation_tasks(

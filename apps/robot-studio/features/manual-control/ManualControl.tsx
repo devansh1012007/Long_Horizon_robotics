@@ -38,8 +38,11 @@ export function ManualControl({
   const emergencyStop = Boolean(robot?.state?.emergency_stop);
   const faulted = Boolean(robot?.state?.fault_active || robot?.diagnostics.fault_active);
   const feedback = Boolean(robot?.capabilities?.joint_feedback);
-  const hardwareWithoutFeedback =
-    robot?.diagnostics.environment === "hardware" && !feedback;
+  const hardwareEnvironment = robot?.diagnostics.environment === "hardware";
+  const hardwareWithoutFeedback = hardwareEnvironment && !feedback;
+  const hardwareWithoutEstop = hardwareEnvironment
+    && !robot?.capabilities?.emergency_stop_input;
+  const jointControlUnavailable = !robot?.capabilities?.joint_control;
   const canJog = Boolean(
     robot &&
     sessionId &&
@@ -48,6 +51,8 @@ export function ManualControl({
     !emergencyStop &&
     !faulted &&
     !hardwareWithoutFeedback &&
+    !hardwareWithoutEstop &&
+    !jointControlUnavailable &&
     robot.capabilities?.joint_control,
   );
 
@@ -175,7 +180,9 @@ export function ManualControl({
                   await onArm();
                   setArmingAcknowledged(false);
                 }}
-                disabled={!armingAcknowledged || actionLoading}
+                disabled={!armingAcknowledged || actionLoading || !connected
+                  || emergencyStop || faulted || hardwareWithoutFeedback
+                  || hardwareWithoutEstop || jointControlUnavailable}
                 className="mt-3 inline-flex items-center gap-2 rounded-md bg-amber-400 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <PlayCircle className="h-3.5 w-3.5" /> Arm manual control
@@ -186,6 +193,18 @@ export function ManualControl({
           {hardwareWithoutFeedback && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-relaxed text-amber-100">
               This hardware adapter does not declare measured joint feedback. Physical jog is disabled rather than treating commanded servo angles as the robot's actual pose.
+            </div>
+          )}
+
+          {hardwareWithoutEstop && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-relaxed text-amber-100">
+              This hardware adapter does not report a fresh, configured physical e-stop input. Arming and jog are disabled until the local safety input is integrated and reporting.
+            </div>
+          )}
+
+          {jointControlUnavailable && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-relaxed text-amber-100">
+              This adapter does not declare joint-control capability. Manual joint motion is unavailable; no command will be emulated through another interface.
             </div>
           )}
 

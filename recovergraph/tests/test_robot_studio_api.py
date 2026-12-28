@@ -1,6 +1,9 @@
 """Robot Studio local gateway, authentication, lease and jog API tests."""
+import json
 import math
 import threading
+
+import pytest
 import time
 from types import SimpleNamespace
 
@@ -1612,6 +1615,47 @@ class TestVerifiedManipulationTasks:
         assert oversized_edges.status_code == 422
         assert "at most 256 dependency edges" in oversized_edges.json()["detail"]
 
+    @pytest.mark.parametrize(
+        "mutation",
+        [
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["times"].__setitem__(1, True),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["times"].__setitem__(1, "1.0"),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["positions"][1].__setitem__(0, False),
+            lambda payload: payload["step_plans"]["pick-red"]["trajectory"]["positions"][1].__setitem__(0, "0.1"),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"]["target_pose"].__setitem__(0, True),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"].update(tolerance_m=True),
+            lambda payload: payload["step_plans"]["pick-red"]["expected_effect"].update(lift_height_m="0.05"),
+        ],
+        ids=[
+            "boolean-time",
+            "string-time",
+            "boolean-joint-position",
+            "string-joint-position",
+            "boolean-target-pose",
+            "boolean-tolerance",
+            "string-lift-height",
+        ],
+    )
+    def test_task_registration_rejects_coerced_numeric_fields_before_motion(
+        self, tmp_path, mutation
+    ):
+        client, adapter, _registry, _session_id = make_manipulation_fixture(
+            [FakePersistedObservation(z=0.02, record_id="obs-before")],
+            tmp_path,
+        )
+        payload = make_pick_task_payload()
+        mutation(payload)
+
+        response = client.post(
+            "/api/v1/robots/studio-test-arm/tasks",
+            headers=headers(),
+            json=payload,
+        )
+
+        assert response.status_code == 422, response.text
+        assert adapter.commands == []
+        assert adapter.gripper_commands == []
+
     def test_pick_plan_without_explicit_close_command_is_rejected(self, tmp_path):
         client, adapter, registry, _session_id = make_manipulation_fixture([
             FakePersistedObservation(z=0.02, record_id="obs-before"),
@@ -2010,3 +2054,80 @@ class TestVerifiedManipulationTasks:
         assert adapter.stop_count >= 1
         assert adapter.connected is True
 
+
+
+
+class TestRobotProfileInterchange:
+    def test_registered_profile_exports_json_yaml_and_live_compatibility(self):
+        client, _adapter, registry = make_client()
+        before = registry.get("studio-test-arm", "operator-a").runtime.profile.to_dict()
+        response = client.get(
+            "/api/v1/robots/studio-test-arm/profile", headers=headers())
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["read_only"] is True
+        assert json.loads(body["json"]) == before
+        assert "robot:" in body["yaml"]
+        assert body["profile"] == before
+        assert body["compatibility"]["robot_id"] == "studio-test-arm"
+        assert body["compatibility"]["motion_ready"] is False
+        assert registry.get("studio-test-arm", "operator-a").runtime.profile.to_dict() == before
+
+    def test_json_and_yaml_profile_validation_is_dry_run_only(self):
+        import yaml
+
+        client, _adapter, registry = make_client()
+        handle = registry.get("studio-test-arm", "operator-a")
+        before = handle.runtime.profile.to_dict()
+        profile = make_profile().to_dict()
+        json_result = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={"profile": profile},
+        )
+        assert json_result.status_code == 200, json_result.text
+        assert json_result.json()["valid"] is True
+        assert json_result.json()["activation"] == "host_configuration_required"
+
+        yaml_result = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={"profile_yaml": yaml.safe_dump(profile)},
+        )
+        assert yaml_result.status_code == 200, yaml_result.text
+        assert yaml_result.json()["valid"] is True
+        assert yaml_result.json()["profile"] == profile
+        assert handle.runtime.profile.to_dict() == before
+
+    def test_invalid_profile_and_ambiguous_document_are_rejected(self):
+        client, _adapter, _registry = make_client()
+        invalid = make_profile().to_dict()
+        invalid["actuators"][0]["max_position"] = float("inf")
+        response = client.post(
+            "/api/v1/profiles/validate",
+            headers={**headers(), "content-type": "application/json"},
+            content=json.dumps({"profile": invalid}, allow_nan=True),
+        )
+        assert response.status_code == 422
+
+        ambiguous = client.post(
+            "/api/v1/profiles/validate",
+            headers=headers(),
+            json={
+                "profile": make_profile().to_dict(),
+                "profile_yaml": make_profile().to_yaml_string(),
+            },
+        )
+        assert ambiguous.status_code == 422
+
+    def test_profile_endpoints_preserve_operator_authorization(self):
+        client, _, _ = make_client()
+        assert client.get(
+            "/api/v1/robots/studio-test-arm/profile",
+            headers=headers("unknown-user"),
+        ).status_code == 404
+        assert client.post(
+            "/api/v1/profiles/validate",
+            headers=headers("unknown-user"),
+            json={"profile": make_profile().to_dict()},
+        ).status_code == 401

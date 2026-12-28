@@ -19,6 +19,7 @@ import { CameraPanel } from "../features/camera-view/CameraPanel";
 import { CalibrationWorkspace } from "../features/calibration/CalibrationWorkspace";
 import { ManualControl } from "../features/manual-control/ManualControl";
 import { TasksWorkspace } from "../features/tasks/TasksWorkspace";
+import { ProfileWorkspace } from "../features/profile/ProfileWorkspace";
 
 type StudioTab =
   | "overview" | "robots" | "control" | "calibration" | "tasks"
@@ -575,6 +576,10 @@ export default function RobotStudioApp() {
                       leaseSession={ownLeaseSession}
                       calibrationActive={Boolean(calibration?.active_for_runtime)}
                       cameraAvailable={Boolean(camera?.available && !camera.frozen)}
+                      jointControlAvailable={Boolean(selected.capabilities?.joint_control)}
+                      measuredFeedbackAvailable={Boolean(selected.capabilities?.joint_feedback)}
+                      estopInputAvailable={Boolean(selected.capabilities?.emergency_stop_input)}
+                      hardwareEnvironment={selected.diagnostics.environment === "hardware"}
                       gripperAvailable={Boolean(selected.capabilities?.gripper && selected.profile.gripper)}
                       onAcquireLease={() => void acquireLease()}
                     />
@@ -586,7 +591,12 @@ export default function RobotStudioApp() {
                 {tab === "automation" && <NotReady title="Automation" description="Automation will be enabled once task execution, local approval and outcome verification are connected end to end." />}
                 {tab === "executions" && <NotReady title="Execution monitor" description="This workspace will show planned, accepted, driver-acknowledged and measured stages from the local execution ledger. No execution history is attached to this runtime yet." />}
                 {tab === "recovery" && <NotReady title="Recovery history" description="Diagnosis, recovery candidates and operator escalations will appear here once the end-to-end manipulation milestone is implemented." />}
-                {tab === "settings" && selected && <RobotSettings robot={selected} />}
+                {tab === "settings" && selected && (
+                  <div className="space-y-5">
+                    <RobotSettings robot={selected} />
+                    <ProfileWorkspace robot={selected} />
+                  </div>
+                )}
                 {tab === "operations" && <Operations robots={robots} selected={selected} serviceError={serviceError} />}
               </>
             )}
@@ -594,7 +604,7 @@ export default function RobotStudioApp() {
 
           <footer className="border-t border-slate-800 px-4 py-4 text-[10px] text-slate-600 sm:px-6 xl:px-8">
             <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-2">
-              <span>RecoverGraph Robot Studio · platform spec v0.1 · Milestone 5</span>
+              <span>RecoverGraph Robot Studio · platform spec v0.1 · Milestone 6</span>
               <span>Browser → authenticated gateway → local runtime → adapter · never direct-to-motor</span>
             </div>
           </footer>

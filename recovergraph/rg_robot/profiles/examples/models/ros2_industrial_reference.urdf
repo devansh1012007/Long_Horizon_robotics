@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<robot name="ros2_industrial_reference">
+  <link name="base_link"/>
+  <link name="link_1"/><link name="link_2"/><link name="link_3"/>
+  <link name="link_4"/><link name="link_5"/><link name="link_6"/>
+  <link name="tool0"/><link name="gripper_finger_link"/>
+  <joint name="axis_1_joint" type="revolute">
+    <parent link="base_link"/><child link="link_1"/><axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" velocity="1.2" effort="100"/>
+  </joint>
+  <joint name="axis_2_joint" type="revolute">
+    <parent link="link_1"/><child link="link_2"/><origin xyz="0 0 0.16"/><axis xyz="0 1 0"/>
+    <limit lower="-2.10" upper="2.10" velocity="1.0" effort="100"/>
+  </joint>
+  <joint name="axis_3_joint" type="revolute">
+    <parent link="link_2"/><child link="link_3"/><origin xyz="0.28 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-2.50" upper="2.50" velocity="1.0" effort="80"/>
+  </joint>
+  <joint name="axis_4_joint" type="revolute">
+    <parent link="link_3"/><child link="link_4"/><origin xyz="0.24 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-3.14" upper="3.14" velocity="1.5" effort="50"/>
+  </joint>
+  <joint name="axis_5_joint" type="revolute">
+    <parent link="link_4"/><child link="link_5"/><origin xyz="0.12 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-2.10" upper="2.10" velocity="1.5" effort="40"/>
+  </joint>
+  <joint name="axis_6_joint" type="revolute">
+    <parent link="link_5"/><child link="link_6"/><origin xyz="0.10 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-3.14" upper="3.14" velocity="1.5" effort="30"/>
+  </joint>
+  <joint name="flange_joint" type="fixed">
+    <parent link="link_6"/><child link="tool0"/><origin xyz="0.08 0 0"/>
+  </joint>
+  <joint name="gripper_finger_joint" type="prismatic">
+    <parent link="tool0"/><child link="gripper_finger_link"/><axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="0.08" velocity="0.10" effort="30"/>
+  </joint>
+</robot>
