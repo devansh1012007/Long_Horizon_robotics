@@ -149,14 +149,13 @@ def _parse_link_collision(
         raise UrdfError(
             f"link {link_name!r} collision {index} requires a geometry element"
         )
-    primitives = [
-        child for child in list(geometry)
-        if child.tag in {"sphere", "cylinder", "box", "mesh"}
-    ]
-    if len(primitives) != 1:
+    primitives = list(geometry)
+    if len(primitives) != 1 or primitives[0].tag not in {
+        "sphere", "cylinder", "box", "mesh"
+    }:
         raise UrdfError(
             f"link {link_name!r} collision {index} requires exactly one "
-            "supported geometry primitive"
+            "supported geometry primitive (sphere, cylinder, box or mesh)"
         )
     primitive = primitives[0]
     kind = primitive.tag
@@ -218,6 +217,8 @@ def parse_urdf(source: str | Path) -> list[UrdfJoint]:
         link_name = link.get("name")
         if not link_name or not link_name.strip():
             raise UrdfError("link requires a non-empty name")
+        if link_name in link_collisions:
+            raise UrdfError(f"duplicate link name {link_name!r}")
         entries = [
             _parse_link_collision(link_name, collision, index)
             for index, collision in enumerate(link.findall("collision"))
